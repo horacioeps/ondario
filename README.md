@@ -18,7 +18,7 @@
 - **In or out.** Untick a piece and the episode closes the gap. Nothing is deleted.
 - **Your recordings are never changed,** copied or moved. A project only stores where they are.
 - **Saves by itself,** also where you left off. Undo goes back 100 steps.
-- **Light.** The app takes about 2 MB of disk. In our tests it used 55 to 80 MB of memory while playing, with episodes from 1 to 91 minutes.
+- **Light.** The app takes 1.5 MB of disk. In our tests it used 60 to 95 MB of memory, with episodes from 1 to 91 minutes.
 - **Open to other programs.** A project is one JSON file in `~/Music/Ondario`. If a script or an agent such as Claude Code changes it, the window updates, and you can undo it.
 
 ![A closer look: the text sits under the sound where it is spoken](docs/zoomed.png)
