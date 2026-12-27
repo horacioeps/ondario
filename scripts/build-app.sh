@@ -48,14 +48,25 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   </dict></array>
 </dict></plist>
 PLIST
-# A release is signed ad hoc, so it carries nobody's certificate. At home, the development one keeps permissions between builds.
-SIGN="-"
-[[ " $* " != *" --zip "* ]] && SIGN=$(security find-identity -v -p codesigning 2>/dev/null | awk '/"Apple Development:/ {print $2; exit}')
-codesign --force --sign "${SIGN:--}" "$APP"
+# A release uses the Developer ID certificate, if there is one; at home, the development one keeps permissions between builds.
+KIND="Apple Development"; [[ " $* " == *" --zip "* ]] && KIND="Developer ID Application"
+SIGN=$(security find-identity -v -p codesigning 2>/dev/null | awk -v k="\"$KIND:" 'index($0, k) {print $2; exit}')
+if [[ -n "$SIGN" && "$KIND" == Developer* ]]; then
+  codesign --force --options runtime --timestamp --sign "$SIGN" "$APP"
+else
+  codesign --force --sign "${SIGN:--}" "$APP"
+fi
 echo "Built $APP $VERSION"
 if [[ " $* " == *" --zip "* ]]; then
   Z="build/${NAME// /-}-$VERSION-mac.zip"; rm -f "$Z"
-  ditto -c -k --keepParent "$APP" "$Z"; shasum -a 256 "$Z"
+  ditto -c -k --keepParent "$APP" "$Z"
+  # With an App Store Connect key in the environment, Apple checks the app and the approval travels inside it.
+  if [[ -n "$SIGN" && -n "${ASC_KEY_ID:-}" ]]; then
+    xcrun notarytool submit "$Z" --key "${ASC_KEY_PATH/#\~/$HOME}" --key-id "$ASC_KEY_ID" --issuer "$ASC_ISSUER_ID" --wait --timeout 9m
+    xcrun stapler staple "$APP"
+    rm -f "$Z"; ditto -c -k --keepParent "$APP" "$Z"
+  fi
+  shasum -a 256 "$Z"
 fi
 if [[ " $* " == *" --install "* ]]; then
   mkdir -p ~/Applications; rm -rf ~/Applications/"$NAME.app"; cp -R "$APP" ~/Applications/; echo "Installed in ~/Applications"

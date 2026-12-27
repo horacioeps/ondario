@@ -25,9 +25,7 @@
 
 ## Install
 
-1. Download the zip from [Releases](https://github.com/horacioeps/ondario/releases/latest), open it and move Ondario to Applications.
-2. Open it. The app isn't notarized by Apple yet, so macOS blocks it the first time.
-3. Go to **System Settings → Privacy & Security**, scroll down and press **Open Anyway**.
+Download the zip from [Releases](https://github.com/horacioeps/ondario/releases/latest), open it and move Ondario to Applications. The app is signed and notarized by Apple.
 
 Or build it yourself, with Xcode or its Command Line Tools and no other dependencies:
 
