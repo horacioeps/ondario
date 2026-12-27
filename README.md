@@ -1,6 +1,6 @@
 # Ondario
 
-**A light, native Mac editor for podcasts made of voice notes.** Import a folder of recordings and see the episode already assembled: one track per speaker, the file each piece comes from, and the transcript under the sound.
+**A light, native Mac editor for podcasts made of voice notes.** Record your voice or import a folder of recordings, and see the episode already assembled: one track per speaker, the file each piece comes from, and the transcript under the sound.
 
 ![Ondario: three speakers on their own tracks; in the text, two words are struck through and a pause has been shortened](docs/screenshot.png)
 
@@ -10,19 +10,25 @@
 
 ## What it does
 
+- **Record in one step.** Press ⌘N and speak. If you make a mistake, press ← once: it goes back a phrase, plays what comes before and records again. Nothing you recorded over is lost until you finish, and an unfinished recording survives a crash. Then it becomes an episode, or part of the open one.
 - **From a folder to an episode.** Voice notes are placed in the order they were recorded. It understands the names WhatsApp gives on iPhone, Android and Mac, and opens its `.opus` files without converting them.
 - **Cut by deleting words.** Select words in the transcript and press ⌫. They are struck through and no longer heard. Select them again to bring them back.
+- **Read it like a document.** The Document tab shows the whole episode as a page with large text, and deleting there cuts too. Hide the edits and copy the clean text.
 - **Hear every cut before and after.** One button plays the original around the cut, another the edited version. A six-millisecond fade on each side keeps cuts from clicking.
 - **Shorten long pauses,** one by one or all at once: you choose which are long and what they become.
 - **Reorder and combine.** Drag pieces, split them, and add recordings from any other folder. From a long recording you can keep only the words you select.
 - **One track per speaker,** with the waveform and the original file of every piece. Untick a piece and the episode closes the gap.
-- **Export to WAV,** 48 kHz and 24 bits.
+- **The same volume for every recording,** −16 LUFS unless you choose another, while editing and in the exported file.
+- **Export to WAV,** 48 kHz, 24 or 16 bits.
+- **Settings at hand,** in their own tab: pauses, cuts, volume, speed, text size, appearance and more.
 - **Your recordings are never changed,** copied or moved. A project only stores where they are and what is cut.
 - **Saves by itself,** also where you left off. Undo goes back 100 steps.
 - **Light.** The app takes about 3 MB of disk and, in our tests, 65 to 90 MB of memory while playing episodes from 1 to 91 minutes.
 - **Open to other programs.** A project is one JSON file in `~/Music/Ondario`. If a script or an agent such as Claude Code changes it, the window updates, and you can undo it.
 
-![The whole episode at a glance, with every piece on the track of its speaker](docs/whole.png)
+![The Record tab: a large record button, the waveform and a button to go back a phrase](docs/record.png)
+
+![The Document tab: the episode as a page with large text](docs/document.png)
 
 ## Install
 
@@ -71,8 +77,12 @@ episode_R01_03_nora_answer.m4a
 
 | Key | Action |
 |---|---|
-| Space | Play or pause |
-| ← → | 5 seconds back or forward |
+| ⌘N | New recording |
+| Space | Play or pause; in Record, record or pause |
+| ← | In Record, go back a phrase and record again |
+| ⌘1 … ⌘5 | Tabs |
+| ⌘+ ⌘− | Text size |
+| ← → | 5 seconds back or forward, or what you choose in Settings |
 | ⌘← ⌘→ | Previous or next piece |
 | ⌫ | Delete the selected words, or shorten the selected pause |
 | ⌘R | Restore them |
@@ -87,7 +97,7 @@ episode_R01_03_nora_answer.m4a
 
 ## Roadmap
 
-- **0.3 Sound:** loudness, matching voices, Auphonic with your own key, checking the final file, chapters.
+- **0.3 Sound:** matching voices, Auphonic with your own key, checking the final file, chapters.
 - **0.4 Music and structure:** music by name and under speech, markers, effects, a view of the episode by layers.
 - **0.5 AI, clips and languages:** an assistant that edits the project, clips from selected text, other languages with your own cloned voice.
 

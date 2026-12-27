@@ -145,6 +145,9 @@ extension Piece {
             end = end == after ? quiet(after, max(last.end, after - 0.2) - 0.05, after + 0.05)
                                : quiet(last.end, last.end - 0.05, min(after, last.end + 0.2) + 0.05)
         }
+        // Never past the middle of a neighbour: a very short word would go with the ones that were deleted.
+        if a > seen.lowerBound { start = max(start, min(tokens[a - 1].middle + 0.001, first.middle)) }
+        if b + 1 < seen.upperBound { end = min(end, max(tokens[b + 1].middle, last.middle + 0.001)) }
         return Cut(start: start, end: max(end, start + 0.02))
     }
 

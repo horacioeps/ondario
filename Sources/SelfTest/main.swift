@@ -124,6 +124,55 @@ check(s.count == 1 && abs(s[0].lowerBound - 1) < 0.05 && abs(s[0].upperBound - 2
 let again = try Waveform.load(p.pieces[0].url, cache: tmp.appendingPathComponent("cache"))
 check(again.peaks == w.peaks, "same from the cache")
 
+print("Recording")
+var rec = Recording()
+rec.replace(0, .infinity, with: .init(file: "a", from: 0, to: 10)); rec.replace(6, .infinity, with: .init(file: "b", from: 0, to: 3))
+check(rec.duration == 9 && rec.takes == [.init(file: "a", from: 0, to: 6), .init(file: "b", from: 0, to: 3)], "recording over the end")
+rec.replace(2, 4, with: .init(file: "c", from: 0, to: 5))
+check(rec.duration == 12 && rec.takes.map(\.file) == ["a", "c", "a", "b"] && rec.takes[2] == .init(file: "a", from: 4, to: 6), "recording over the middle")
+let spokenPeaks = [UInt8](repeating: 100, count: 100) + [UInt8](repeating: 0, count: 25) + [UInt8](repeating: 100, count: 100)
+check(abs(phraseStart(before: 4.4, in: spokenPeaks) - 2.38) < 0.02 && phraseStart(before: 2.5, in: spokenPeaks) == 0, "the phrase before")
+do {
+    let r = Recorder(), u = tmp.appendingPathComponent("take.caf"), f = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 2)!, b = AVAudioPCMBuffer(pcmFormat: f, frameCapacity: 1024)!
+    b.frameLength = 1024; for c in 0..<2 { for i in 0..<1024 { b.floatChannelData![c][i] = 0.5 } }
+    try r.start(u, rate: 48000, skipping: 0.1)
+    for _ in 0..<200 { r.feed(b) }
+    // As if the Mac had been switched off: a copy of the file while it is still open.
+    let torn = tmp.appendingPathComponent("torn.caf"); try fm.copyItem(at: u, to: torn)
+    let s = r.stop(), g = try AVAudioFile(forReading: u), h = try? AVAudioFile(forReading: torn)
+    check(abs(s.seconds - (200 * 1024 / 48000.0 - 0.1)) < 0.001 && abs(Double(g.length) / 48000 - s.seconds) < 0.001 && g.fileFormat.channelCount == 1, "writes every sample, in mono")
+    check(abs(Double(h?.length ?? 0) / 48000 - s.seconds) < 0.3, String(format: "a file that was never closed can be read (%.2f of %.2f s)", Double(h?.length ?? 0) / 48000, s.seconds))
+}
+
+print("Volume")
+let loudDir = tmp.appendingPathComponent("loud"); try fm.createDirectory(at: loudDir, withIntermediateDirectories: true)
+try tone("quiet.wav", seconds: [(4, 0.05), (3, 0)], in: loudDir); try tone("loud.wav", seconds: [(4, 0.6)], rate: 44100, channels: 2, in: loudDir); try tone("none.wav", seconds: [(2, 0)], in: loudDir)
+let quietFile = loudDir.appendingPathComponent("quiet.wav"), loudFile = loudDir.appendingPathComponent("loud.wav")
+let q1 = try Loudness.measure(quietFile) ?? 0, l1 = try Loudness.measure(loudFile) ?? 0
+// A 440 Hz tone: its power, less 0.691 and what the filters take at that frequency. Silence doesn't count.
+check(abs(q1 - (20 * log10(0.05 / 2.0.squareRoot()) - 0.691)) < 0.5, String(format: "quiet: %.2f LUFS", q1))
+check(abs(l1 - (20 * log10(0.6) - 0.691)) < 0.5, String(format: "loud, stereo: %.2f LUFS", l1))
+check(try Loudness.measure(loudDir.appendingPathComponent("none.wav")) == nil, "silence has no level")
+for (n, both) in [[quietFile], [loudFile], [quietFile, loudFile]].enumerated() {
+    let p = Project(name: "", folder: "", pieces: both.map { Piece(file: $0.path, duration: $0 == quietFile ? 7 : 4, speaker: $0.lastPathComponent) })
+    var gains: [String: Double] = [:]
+    for u in both { gains[u.path] = Loudness.gain(from: try Loudness.load(u, cache: tmp)!, to: -16) }
+    let out = loudDir.appendingPathComponent("out\(n).wav")
+    try await Assembly.exportWAV(p, to: out, sound: Sound(gains: gains), bits: 16)
+    let l = try Loudness.measure(out) ?? 0
+    check(abs(l + 16) < 0.3, String(format: "%@ at −16: %.2f LUFS", ["quiet", "loud", "both, mono and stereo,"][n], l))
+    if n == 2 {
+        let a = try rms(out, 1, 3), b = try rms(out, 8.5, 11)
+        check(abs(20 * log10(a / b)) < 0.3, String(format: "both sound the same (%.2f dB apart)", 20 * log10(a / b)))
+        check(try AVAudioFile(forReading: out).fileFormat.settings[AVLinearPCMBitDepthKey] as? Int == 16, "16 bits")
+    }
+}
+try await Assembly.exportWAV(Project(name: "", folder: "", pieces: [Piece(file: loudFile.path, duration: 4, speaker: "A")]), to: loudDir.appendingPathComponent("max.wav"), sound: Sound(gains: [loudFile.path: 5]))
+let top = try AVAudioFile(forReading: loudDir.appendingPathComponent("max.wav")), topBuffer = AVAudioPCMBuffer(pcmFormat: top.processingFormat, frameCapacity: 96000)!
+try top.read(into: topBuffer, frameCount: 96000)
+let highest = (0..<96000).map { abs(topBuffer.floatChannelData![0][$0]) }.max()!
+check(highest <= 0.892 && highest > 0.85, String(format: "too much volume never passes −1 dB (%.3f)", highest))
+
 print("Assembly, measured on the exported audio")
 func export(_ p: Project, _ name: String) async throws -> URL {
     let out = tmp.appendingPathComponent(name)

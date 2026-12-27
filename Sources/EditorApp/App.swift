@@ -17,6 +17,7 @@ import SwiftUI
         .defaultSize(width: 1280, height: 800)
         .commands {
             CommandGroup(replacing: .newItem) { 
+                Button("New Recording") { editor.newRecording() }.keyboardShortcut("n")
                 Button("Import Folder…") { editor.chooseFolder() }.keyboardShortcut("o")
                 Button("Add Audio to This Episode…") { editor.chooseAudio(before: editor.afterSelected) }
                     .keyboardShortcut("o", modifiers: [.command, .shift]).disabled(editor.project == nil)
@@ -24,9 +25,19 @@ import SwiftUI
                 Button("Export WAV…") { editor.chooseExport() }.keyboardShortcut("s", modifiers: [.command, .shift])
                     .disabled(editor.project == nil || editor.exporting != nil)
             }
+            CommandGroup(replacing: .appSettings) { Button("Settings…") { editor.tab = .settings }.keyboardShortcut(",") }
+            CommandGroup(before: .toolbar) {
+                ForEach(Array(Tab.allCases.enumerated()), id: \.element) { i, t in
+                    Button(t.rawValue) { editor.tab = t }.keyboardShortcut(KeyEquivalent(Character("\(i + 1)")))
+                }
+                Divider()
+                Button("Larger Text") { editor.zoomText(1) }.keyboardShortcut("+")
+                Button("Smaller Text") { editor.zoomText(-1) }.keyboardShortcut("-")
+                Divider()
+            }
             CommandGroup(replacing: .undoRedo) {
-                Button("Undo") { editor.undo() }.keyboardShortcut("z").disabled(!editor.canUndo)
-                Button("Redo") { editor.redo() }.keyboardShortcut("z", modifiers: [.command, .shift]).disabled(!editor.canRedo)
+                Button("Undo") { if editor.tab == .record { editor.recorder.undo() } else { editor.undo() } }.keyboardShortcut("z").disabled(editor.tab != .record && !editor.canUndo)
+                Button("Redo") { if editor.tab == .record { editor.recorder.redo() } else { editor.redo() } }.keyboardShortcut("z", modifiers: [.command, .shift]).disabled(editor.tab != .record && !editor.canRedo)
             }
             CommandMenu("Piece") {
                 Button("Delete Words") { editor.deleteSelection() }.keyboardShortcut(.delete).disabled(!editor.canDelete)
@@ -41,9 +52,10 @@ import SwiftUI
                 Button("Move Later") { editor.shift(1) }.keyboardShortcut(.downArrow, modifiers: [.command, .option]).disabled(editor.selected == nil)
             }
             CommandMenu("Playback") {
-                Button("Play or Pause") { if let t = typing { t.insertText(" ", replacementRange: t.selectedRange()) } else { editor.playPause() } }.keyboardShortcut(.space, modifiers: [])
-                Button("Back 5 Seconds") { if let t = typing { t.moveLeft(nil) } else { editor.seek(editor.transport.time - 5) } }.keyboardShortcut(.leftArrow, modifiers: [])
-                Button("Forward 5 Seconds") { if let t = typing { t.moveRight(nil) } else { editor.seek(editor.transport.time + 5) } }.keyboardShortcut(.rightArrow, modifiers: [])
+                Button("Play or Pause") { if let t = typing { t.insertText(" ", replacementRange: t.selectedRange()) } else if editor.tab == .record { editor.recorder.toggle() } else { editor.playPause() } }.keyboardShortcut(.space, modifiers: [])
+                Button("Back \(Int(editor.prefs.skip)) Seconds") { if let t = typing { t.moveLeft(nil) } else if editor.tab == .record { editor.recorder.back() } else { editor.seek(editor.transport.time - editor.prefs.skip) } }.keyboardShortcut(.leftArrow, modifiers: [])
+                Button("Forward \(Int(editor.prefs.skip)) Seconds") { if let t = typing { t.moveRight(nil) } else if editor.tab == .record { editor.recorder.forward() } else { editor.seek(editor.transport.time + editor.prefs.skip) } }.keyboardShortcut(.rightArrow, modifiers: [])
+                Button("Listen to the Recording") { editor.recorder.listen() }.keyboardShortcut("l").disabled(editor.tab != .record)
                 Button("Previous Piece") { editor.step(-1) }.keyboardShortcut(.leftArrow)
                 Button("Next Piece") { editor.step(1) }.keyboardShortcut(.rightArrow)
                 Divider()
@@ -51,6 +63,5 @@ import SwiftUI
                     .keyboardShortcut("e").disabled(editor.selected == nil)
             }
         }
-        Settings { SettingsView() }
     }
 }

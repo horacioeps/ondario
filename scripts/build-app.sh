@@ -26,6 +26,7 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 mv build/EditorApp "$APP/Contents/MacOS/Ondario"
 strip -x "$APP/Contents/MacOS/Ondario"
 [[ -f Resources/AppIcon.icns ]] && cp Resources/AppIcon.icns "$APP/Contents/Resources/"
+cp CHANGELOG.md "$APP/Contents/Resources/"
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -38,8 +39,10 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$VERSION</string>
   <key>CFBundleVersion</key><string>$VERSION</string>
+  <key>OndarioBuilt</key><string>$(date -u +%Y-%m-%dT%H:%M:%SZ)</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.music</string>
+  <key>NSMicrophoneUsageDescription</key><string>To record your voice when you press Record.</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>UIDesignRequiresCompatibility</key><true/>
   <key>CFBundleDevelopmentRegion</key><string>en</string>
@@ -55,7 +58,7 @@ PLIST
 KIND="Apple Development"; [[ " $* " == *" --zip "* ]] && KIND="Developer ID Application"
 SIGN=$(security find-identity -v -p codesigning 2>/dev/null | awk -v k="\"$KIND:" 'index($0, k) {print $2; exit}')
 if [[ -n "$SIGN" && "$KIND" == Developer* ]]; then
-  codesign --force --options runtime --timestamp --sign "$SIGN" "$APP"
+  codesign --force --options runtime --timestamp --entitlements scripts/entitlements.plist --sign "$SIGN" "$APP"
 else
   codesign --force --sign "${SIGN:--}" "$APP"
 fi

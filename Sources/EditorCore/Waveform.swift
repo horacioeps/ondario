@@ -20,10 +20,10 @@ public struct Waveform: Sendable {
     }
 
     /// Stretches much quieter than the speech that last at least `minimum` seconds.
-    public func silences(minimum: Double = 1) -> [ClosedRange<Double>] {
+    public func silences(minimum: Double = 1, level: Double = 0.06) -> [ClosedRange<Double>] {
         guard !peaks.isEmpty else { return [] }
         let loud = Double(peaks.sorted()[peaks.count * 9 / 10])
-        let limit = UInt8(max(2, loud * 0.06))
+        let limit = UInt8(max(2, loud * level))
         var out: [ClosedRange<Double>] = [], from: Int?
         for i in 0...peaks.count {
             if i < peaks.count, peaks[i] <= limit { from = from ?? i; continue }
@@ -34,10 +34,7 @@ public struct Waveform: Sendable {
     }
 
     public static func load(_ url: URL, cache: URL) throws -> Waveform {
-        let v = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
-        let key = "\(url.path)|\(v?.contentModificationDate?.timeIntervalSince1970 ?? 0)|\(v?.fileSize ?? 0)"
-        let hash = SHA256.hash(data: Data(key.utf8)).prefix(16).map { String(format: "%02x", $0) }.joined()
-        let file = cache.appendingPathComponent(hash + ".peaks")
+        let file = cacheFile(url, cache, "peaks")
         if let d = try? Data(contentsOf: file) { return Waveform(peaks: [UInt8](d)) }
         let w = try read(url)
         try? FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
@@ -45,7 +42,15 @@ public struct Waveform: Sendable {
         return w
     }
 
-    static func read(_ url: URL) throws -> Waveform {
+    /// Changes with the recording, so an edited file is measured again.
+    static func cacheFile(_ url: URL, _ cache: URL, _ kind: String) -> URL {
+        let v = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
+        let key = "\(url.path)|\(v?.contentModificationDate?.timeIntervalSince1970 ?? 0)|\(v?.fileSize ?? 0)"
+        let hash = SHA256.hash(data: Data(key.utf8)).prefix(16).map { String(format: "%02x", $0) }.joined()
+        return cache.appendingPathComponent("\(hash).\(kind)")
+    }
+
+    public static func read(_ url: URL) throws -> Waveform {
         let f = try AVAudioFile(forReading: url)
         let fmt = f.processingFormat
         let block = AVAudioFrameCount(fmt.sampleRate / rate)

@@ -66,6 +66,9 @@ private final class ActionItem: NSMenuItem { var act: () -> Void = {}; @objc fun
 struct PieceWords: NSViewRepresentable {
     let editor: Editor, transport: Transport
     let piece: Piece, start: Double?, silences: [ClosedRange<Double>], selection: WordSelection?
+    /// The same text, small under the tracks or large as a document.
+    struct Style: Equatable { var size = 13.0, serif = false, paragraphs = false, edits = true }
+    var style = Style()
 
     func makeCoordinator() -> Coordinator { Coordinator() }
     func makeNSView(context: Context) -> WordsView {
@@ -82,7 +85,7 @@ struct PieceWords: NSViewRepresentable {
     }
     func updateNSView(_ v: WordsView, context: Context) {
         let c = context.coordinator
-        if c.piece != piece || c.silences != silences { c.show(piece, silences) }
+        if c.piece != piece || c.silences != silences || c.style != style { c.show(piece, silences, style) }
         c.start = start
         c.highlight(at: transport.time)
         c.mark(selection?.piece == piece.id ? selection : nil)
@@ -98,15 +101,17 @@ struct PieceWords: NSViewRepresentable {
         let storage = NSTextStorage()
         weak var view: WordsView?, editor: Editor?
         var clock: AnyCancellable?
-        fileprivate(set) var piece: Piece?, silences: [ClosedRange<Double>] = [], start: Double?
+        fileprivate(set) var piece: Piece?, silences: [ClosedRange<Double>] = [], start: Double?, style = Style()
         private(set) var items: [Item] = []
         private var lit: Int?, own = false
 
-        func show(_ p: Piece, _ silences: [ClosedRange<Double>]) {
-            piece = p; self.silences = silences; items = []; lit = nil
+        func show(_ p: Piece, _ silences: [ClosedRange<Double>], _ look: Style) {
+            piece = p; style = look; self.silences = silences; items = []; lit = nil
             let tokens = Tokens.of(p), out = NSMutableAttributedString(), w = p.window
-            let style = NSMutableParagraphStyle(); style.lineSpacing = 3
-            let body: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: NSColor.labelColor, .paragraphStyle: style]
+            let style = NSMutableParagraphStyle(); style.lineSpacing = look.size * 0.23; style.paragraphSpacing = look.size * 0.6
+            var font = NSFont.systemFont(ofSize: look.size)
+            if look.serif, let d = font.fontDescriptor.withDesign(.serif) { font = NSFont(descriptor: d, size: look.size) ?? font }
+            let body: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.labelColor, .paragraphStyle: style]
             let struck: [NSAttributedString.Key: Any] = [.foregroundColor: NSColor.tertiaryLabelColor, .strikethroughStyle: NSUnderlineStyle.single.rawValue]
             func append(_ s: String, _ extra: [NSAttributedString.Key: Any], token: Int? = nil, pause: ClosedRange<Double>? = nil, at: Double, gone: Bool) {
                 items.append(Item(range: NSRange(location: out.length, length: (s as NSString).length), token: token, pause: pause, at: at, gone: gone))
@@ -114,18 +119,23 @@ struct PieceWords: NSViewRepresentable {
                 // The space between two deleted words is struck too, so the line has no holes; it is redone below.
                 out.append(NSAttributedString(string: " ", attributes: body))
             }
-            var pauses = silences.filter { $0.upperBound > w.start && $0.lowerBound < w.end }[...]
+            var pauses = (look.edits ? silences : []).filter { $0.upperBound > w.start && $0.lowerBound < w.end }[...]
             func pause(_ r: ClosedRange<Double>) {
                 let mid = (r.lowerBound + r.upperBound) / 2, long = r.upperBound - r.lowerBound
                 let gone = p.cuts.contains { !$0.pause && $0.start <= mid && $0.end > mid }
                 let label = p.shortening(of: r).map { String(format: "[%.1f → %.1f s]", long, long - ($0.end - $0.start)) } ?? String(format: "[%.1f s]", long)
-                var look: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular), .foregroundColor: NSColor.systemOrange]
-                if gone { look.merge(struck) { $1 } }
-                append(label, look, pause: r, at: r.lowerBound, gone: gone)
+                var dress: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedDigitSystemFont(ofSize: look.size - 1, weight: .regular), .foregroundColor: NSColor.systemOrange]
+                if gone { dress.merge(struck) { $1 } }
+                append(label, dress, pause: r, at: r.lowerBound, gone: gone)
             }
+            var sinceBreak = 0, ended = false
             for i in p.visible(tokens) {
                 while let r = pauses.first, (r.lowerBound + r.upperBound) / 2 <= tokens[i].middle { pause(r); pauses.removeFirst() }
                 let gone = p.isDeleted(tokens[i])
+                if gone, !look.edits { continue }
+                // A page of continuous speech is hard to read: a new paragraph after some sentences.
+                if look.paragraphs, ended, sinceBreak >= 55 { out.replaceCharacters(in: NSRange(location: out.length - 1, length: 1), with: "\n"); sinceBreak = 0 }
+                sinceBreak += 1; ended = tokens[i].text.last.map { ".?!…".contains($0) } ?? false
                 append(tokens[i].text, gone ? struck : [:], token: i, at: tokens[i].start, gone: gone)
             }
             if tokens.isEmpty, let t = p.transcript?.text { out.append(NSAttributedString(string: t + (pauses.isEmpty ? "" : "\nPauses: "), attributes: body)) }

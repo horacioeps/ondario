@@ -4,7 +4,7 @@ import UniformTypeIdentifiers
 
 struct MainView: View {
     @ObservedObject var editor: Editor
-    @StateObject private var handle = TimelineHandle()
+    @StateObject var handle = TimelineHandle()
     @State private var askTranscribe = false
     @State private var showPauses = false
     @Environment(\.controlActiveState) private var active
@@ -24,35 +24,40 @@ struct MainView: View {
             }
             .navigationSplitViewColumnWidth(min: 160, ideal: 200, max: 320)
             .safeAreaInset(edge: .bottom) {
-                Button { editor.chooseFolder() } label: { Label("Import Folder…", systemImage: "folder.badge.plus").frame(maxWidth: .infinity) }
-                    .controlSize(.large).padding(10)
+                VStack(spacing: 8) {
+                    Button { editor.newRecording() } label: { Label { Text("Record") } icon: { Image(systemName: "record.circle").foregroundStyle(.red) }.frame(maxWidth: .infinity) }.help("Record with the microphone (⌘N)")
+                    Button { editor.chooseFolder() } label: { Label("Import Folder…", systemImage: "folder.badge.plus").frame(maxWidth: .infinity) }
+                }.controlSize(.large).padding(10)
             }
         } detail: {
-            if let p = editor.project {
-                VSplitView {
-                    Timeline(editor: editor, transport: editor.transport, handle: handle).frame(minHeight: 180, idealHeight: 330)
-                    ScriptView(editor: editor, transport: editor.transport, project: p).frame(minHeight: 160)
-                        .overlay(alignment: .bottom) { SelectionBar(editor: editor) }
-                }
-                .navigationTitle(p.name)
-                .navigationSubtitle("\(p.placed.count) of \(p.pieces.count) pieces · \(clock(p.duration))")
-            } else {
-                ContentUnavailableView {
-                    Label("No episode open", systemImage: "waveform.badge.plus")
-                } description: {
-                    Text("Import a folder of voice notes. They are placed in the order they were recorded, one track per speaker. Your files are never changed.")
-                } actions: { Button("Import Folder…") { editor.chooseFolder() }.buttonStyle(.borderedProminent) }
+            VStack(spacing: 0) {
+                TabStrip(editor: editor)
+                ZStack {
+                    // Edit stays behind the other tabs, so its zoom and place in the text are not lost.
+                    edit.opacity(editor.tab == .edit ? 1 : 0).allowsHitTesting(editor.tab == .edit).accessibilityHidden(editor.tab != .edit)
+                    switch editor.tab {
+                    case .edit: EmptyView()
+                    case .record: RecordView(editor: editor, model: editor.recorder)
+                    case .document:
+                        if let p = editor.project { DocumentView(editor: editor, project: p).overlay(alignment: .bottom) { SelectionBar(editor: editor) } } else { empty }
+                    case .settings: SettingsView(editor: editor).background(Color(nsColor: .windowBackgroundColor))
+                    case .news: NewsView()
+                    }
+                }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                StatusBar(editor: editor)
             }
+            .navigationTitle(editor.project?.name ?? AppInfo.name)
+            .navigationSubtitle(editor.project.map { "\($0.placed.count) of \($0.pieces.count) pieces · \(clock($0.duration))" } ?? "")
         }
         .toolbar {
             // The id draws them again when the window becomes active; otherwise macOS leaves some gray.
             ToolbarItem(placement: .principal) {
-                HStack(spacing: 4) { TransportBar(editor: editor, transport: editor.transport) }.disabled(editor.project == nil).id(active)
+                HStack(spacing: 4) { TransportBar(editor: editor, transport: editor.transport) }.disabled(editor.project == nil || editor.tab == .record).id(active)
             }
             ToolbarItem { HStack(spacing: 4) {
-                Button { handle.view?.zoom(1 / 1.6) } label: { Label("Zoom Out", systemImage: "minus.magnifyingglass") }.disabled(!handle.zoomed)
-                Button { handle.view?.zoom(1.6) } label: { Label("Zoom In", systemImage: "plus.magnifyingglass") }
-                Button { handle.view?.zoomToFit() } label: { Label("Whole Episode", systemImage: "arrow.left.and.right.square") }.disabled(!handle.zoomed)
+                Button { handle.view?.zoom(1 / 1.6) } label: { Label("Zoom Out", systemImage: "minus.magnifyingglass") }.disabled(!handle.zoomed || editor.tab != .edit)
+                Button { handle.view?.zoom(1.6) } label: { Label("Zoom In", systemImage: "plus.magnifyingglass") }.disabled(editor.tab != .edit)
+                Button { handle.view?.zoomToFit() } label: { Label("Whole Episode", systemImage: "arrow.left.and.right.square") }.disabled(!handle.zoomed || editor.tab != .edit)
                 Button { askTranscribe = true } label: { Label("Transcribe", systemImage: "text.badge.plus") }
                     .help("Transcribe the pieces that have no time for each word")
                     .disabled(editor.pending.isEmpty || !editor.transcribing.isEmpty)
@@ -91,6 +96,25 @@ struct MainView: View {
             guard let u = urls.first, u.hasDirectoryPath else { return false }
             editor.importFolder(u); return true
         }
+    }
+}
+
+extension MainView {
+    @ViewBuilder var edit: some View {
+        if let p = editor.project {
+            VSplitView {
+                Timeline(editor: editor, transport: editor.transport, handle: handle).frame(minHeight: 180, idealHeight: 330)
+                ScriptView(editor: editor, transport: editor.transport, project: p).frame(minHeight: 160)
+                    .overlay(alignment: .bottom) { if editor.tab == .edit { SelectionBar(editor: editor) } }
+            }
+        } else { empty }
+    }
+    var empty: some View {
+        ContentUnavailableView {
+            Label("No episode open", systemImage: "waveform.badge.plus")
+        } description: {
+            Text("Import a folder of voice notes. They are placed in the order they were recorded, one track per speaker. Your files are never changed.")
+        } actions: { Button("Import Folder…") { editor.chooseFolder() }.buttonStyle(.borderedProminent) }
     }
 }
 
@@ -201,7 +225,7 @@ struct PieceRow: View {
                 }
                 if piece.transcript == nil, silences.isEmpty { Text("No transcript yet.").foregroundStyle(.tertiary) }
                 else {
-                    PieceWords(editor: editor, transport: transport, piece: piece, start: start, silences: silences, selection: selection)
+                    PieceWords(editor: editor, transport: transport, piece: piece, start: start, silences: silences, selection: selection, style: .init(size: editor.prefs.textSize))
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 if let t = piece.transcript, t.words.isEmpty {
@@ -282,8 +306,8 @@ struct PausesView: View {
     var body: some View {
         let todo = editor.pausesToShorten
         VStack(alignment: .leading, spacing: 12) {
-            Stepper(value: $editor.pauseMinimum, in: 0.4...5, step: 0.1) { Text(String(format: "Pauses longer than %.1f s", editor.pauseMinimum)).monospacedDigit() }
-            Stepper(value: $editor.pauseTarget, in: 0.1...2, step: 0.1) { Text(String(format: "become %.1f s", editor.pauseTarget)).monospacedDigit() }
+            Stepper(value: $editor.prefs.pauseMinimum, in: 0.4...5, step: 0.1) { Text(String(format: "Pauses longer than %.1f s", editor.pauseMinimum)).monospacedDigit() }
+            Stepper(value: $editor.prefs.pauseTarget, in: 0.1...2, step: 0.1) { Text(String(format: "become %.1f s", editor.pauseTarget)).monospacedDigit() }
             Text(todo.count == 0 ? "There is nothing to shorten." : String(format: "%d pauses. The episode loses %.0f s.", todo.count, todo.seconds)).foregroundStyle(.secondary)
             HStack {
                 Button("Restore All") { editor.restorePauses() }.disabled(editor.shortened == 0)
@@ -291,33 +315,5 @@ struct PausesView: View {
                 Button("Shorten All") { editor.shortenPauses() }.buttonStyle(.borderedProminent).disabled(todo.count == 0)
             }
         }.padding(16).frame(width: 290)
-    }
-}
-
-struct SettingsView: View {
-    @State private var key = ""
-    @State private var stored = Keychain.get("openai") != nil
-    @State private var failed = false
-    @AppStorage("language") private var language = ""
-    private let languages = [("", "Detect automatically"), ("en", "English"), ("es", "Spanish"), ("fr", "French"), ("de", "German"), ("it", "Italian"), ("pt", "Portuguese")]
-
-    var body: some View {
-        Form {
-            Section {
-                SecureField("OpenAI API key", text: $key, prompt: Text(stored ? "Saved in the Keychain" : "sk-…"))
-                HStack {
-                    Link("Get a key", destination: URL(string: "https://platform.openai.com/api-keys")!)
-                    Spacer()
-                    if stored { Button("Remove") { Keychain.set("", for: "openai"); stored = false } }
-                    Button("Save") { failed = !Keychain.set(key.trimmingCharacters(in: .whitespacesAndNewlines), for: "openai"); if !failed { stored = true; key = "" } }
-                        .disabled(key.trimmingCharacters(in: .whitespaces).isEmpty)
-                }
-                if failed { Text("The Keychain did not accept the key.").foregroundStyle(.red) }
-            } header: { Text("Transcription") } footer: {
-                Text("Optional. Without a key, macOS 26 transcribes on this Mac. With one, Transcribe sends the audio to OpenAI, which charges your account and writes better text. The key stays in the macOS Keychain.").foregroundStyle(.secondary)
-            }
-            Section { Picker("Spoken language", selection: $language) { ForEach(languages, id: \.0) { Text($0.1).tag($0.0) } } }
-        }
-        .formStyle(.grouped).frame(width: 480).fixedSize(horizontal: false, vertical: true)
     }
 }

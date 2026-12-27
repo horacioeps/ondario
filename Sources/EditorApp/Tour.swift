@@ -46,6 +46,8 @@ import EditorCore
         editor.rename(speaker: p.speakers[0], to: "Someone"); check(editor.project!.speakers.contains("Someone"), "rename a speaker"); editor.undo()
 
         await editing(editor, p, check, wait, shot, dir)
+        await tabs(editor, p, check, wait, shot)
+        await recording(editor, p, check, wait, shot)
 
         editor.seek(last.end - 0.6); editor.play(); await wait(1.6)
         check(!editor.transport.playing, "stops by itself at the end")
@@ -61,6 +63,92 @@ import EditorCore
         exit(failures == 0 ? 0 : 1)
     }
 
+    static func texts(_ v: NSView?) -> [WordsView] { (v.map { [$0] } ?? []).flatMap { v in (v as? WordsView).map { [$0] } ?? v.subviews.flatMap { texts($0) } } }
+
+    /// Recording, with a sound made here in place of the microphone: phrases of 1 s with 0.5 s of silence.
+    private static func recording(_ editor: Editor, _ p: Project, _ check: (Bool, String) -> Void, _ wait: (Double) async -> Void, _ shot: (String) async -> Void) async {
+        let m = editor.recorder, file = editor.file!
+        m.fake = { sink in
+            let f = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 1)!, b = AVAudioPCMBuffer(pcmFormat: f, frameCapacity: 960)!
+            b.frameLength = 960
+            var n = 0; let began = Date()
+            Timer.scheduledTimer(withTimeInterval: 0.02, repeats: true) { _ in
+                while Double(n) * 0.02 < Date().timeIntervalSince(began) {
+                    let voice = (Double(n) * 0.02).truncatingRemainder(dividingBy: 1.5) < 1
+                    for i in 0..<960 { b.floatChannelData![0][i] = voice ? 0.3 * sinf(Float(n * 960 + i) * 0.05) * (0.5 + 0.5 * sinf(Float(n) * 0.7)) : 0 }
+                    sink.feed(b); n += 1
+                }
+            }
+        }
+        editor.newRecording(); await wait(5.2)
+        check(editor.tab == .record && m.state == .recording && m.liveSeconds > 4.5, String(format: "records at once (%.1f s in 5.2 s)", m.liveSeconds))
+        await shot("recording")
+        let before = m.now
+        m.back(); check(m.head < before - 0.5 && m.head > before - 3.5, String(format: "← goes back a phrase, from %.1f to %.1f s", before, m.head))
+        let first = m.head; m.back(); check(m.head < first - 0.5, String(format: "and another, to %.1f s", m.head))
+        let at = m.head
+        await wait(1); check(m.state == .leadIn, "plays what comes before")
+        await wait(3); check(m.state == .recording, "and records again by itself")
+        m.toggle(); let again = m.recording.duration
+        check(m.state == .still && abs(m.head - again) < 0.01 && again > at + 1, String(format: "it replaces what followed (%.1f s)", again))
+        m.undo(); check(m.recording.duration >= before - 0.1, "undo brings it back"); m.redo()
+        m.select(1, 2); editor.prefs.leadIn = 0; m.record(); await wait(1.6); m.pause()
+        check(abs(m.recording.duration - (again - 1 + m.recording.takes[1].length)) < 0.05 && m.recording.takes.count >= 3 && m.head == m.recording.duration, "a selected part is replaced and the rest stays")
+        await shot("recorded")
+        m.listen(); await wait(0.8); check(m.state == .listening && m.now > 0.2, "listening"); m.pause()
+        let left = RecordModel(library: editor.library)
+        check(left.recording.takes == m.recording.takes && !left.kept.isEmpty, "an unfinished recording is still there after closing")
+        let length = m.recording.duration, count = editor.entries.count
+        m.name = "Tour recording"; m.finish(newEpisode: true); for _ in 0..<40 where m.saving { await wait(0.1) }
+        check(editor.entries.count == count + 1 && editor.project?.name == "Tour recording" && abs((editor.project?.duration ?? 0) - length) < 0.05 && editor.tab == .edit, "it becomes an episode")
+        check(m.isEmpty, "and leaves nothing pending")
+        if let e = editor.entries.first(where: { $0.url == editor.file }), editor.file != file {
+            editor.open(file); try? FileManager.default.removeItem(at: e.url); editor.refresh()
+        }
+        for _ in 0..<40 where editor.waveforms.count < p.pieces.count { await wait(0.1) }
+        m.record(); await wait(1); m.finish(newEpisode: false); for _ in 0..<40 where m.saving { await wait(0.1) }
+        check(editor.project!.pieces.count == p.pieces.count + 1 && editor.project!.pieces.contains { $0.speaker == "Me" }, "or a piece of the open one"); editor.undo()
+        check(editor.project!.pieces == p.pieces, "which can be undone")
+        editor.prefs = Preferences()
+    }
+
+    /// The other tabs, and that each setting does something.
+    private static func tabs(_ editor: Editor, _ p: Project, _ check: (Bool, String) -> Void, _ wait: (Double) async -> Void, _ shot: (String) async -> Void) async {
+        editor.seek(0)
+        if let pl = p.placed.prefix(3).first(where: { Tokens.of($0.piece).count > 6 }) {
+            editor.tab = .document; await wait(0.8)
+            let page = texts(window?.contentView).first { $0.words?.piece?.id == pl.id && $0.words?.style.size == editor.prefs.documentSize }
+            check(page != nil, "the document has large text")
+            if let page, let words = page.words {
+                check(abs(page.frame.height - page.height(for: page.frame.width)) < 2, "and it fits")
+                let two = words.items.filter { $0.token != nil }[2...3]
+                page.setSelectedRange(NSUnionRange(two.first!.range, two.last!.range))
+                editor.deleteSelection(); await wait(0.4)
+                check(editor.project!.duration < p.duration - 0.05, "deleting in the document cuts the audio")
+                await shot("document")
+                editor.prefs.documentEdits = false; await wait(0.4)
+                check(!words.items.contains { $0.gone || $0.pause != nil }, "without edits, only what is heard")
+                let all = Tokens.of(pl.piece)
+                check(editor.cleanText.hasPrefix("\(p.placed[0].piece.speaker):") && !editor.cleanText.contains("\(all[1].text) \(all[2].text) \(all[3].text) \(all[4].text)"), "the copied text has no deleted words")
+                editor.prefs.documentEdits = true
+                editor.undo(); check(editor.project!.pieces == p.pieces, "undone")
+                let size = editor.prefs.documentSize; editor.zoomText(1); await wait(0.3); check(words.style.size == size + 1, "larger text"); editor.zoomText(-1)
+            }
+        }
+        editor.tab = .settings; await shot("settings")
+        let few = editor.silences.values.map(\.count).reduce(0, +)
+        editor.prefs.pauseMinimum = 0.4; check(editor.silences.values.map(\.count).reduce(0, +) >= few, "shorter pauses are found")
+        editor.change { $0.gap = 2 }; check(abs(editor.project!.duration - p.duration - (2 - p.gap) * Double(p.placed.count - 1)) < 0.01, "silence between pieces"); editor.undo()
+        editor.prefs.speed = 2; editor.seek(0); editor.play(); await wait(2); editor.pause()
+        check(editor.transport.time > 2.8, String(format: "double speed (%.1f s in 2 s)", editor.transport.time))
+        check(editor.sound.gains.count == Set(p.pieces.map(\.file)).count, "every recording has its volume")
+        editor.prefs.levels = false; check(editor.sound.gains.isEmpty, "and it can be turned off")
+        editor.prefs = Preferences()
+        editor.tab = .news; await shot("news")
+        check(Build.date != nil, Build.label)
+        editor.tab = .edit; await wait(0.5)
+    }
+
     /// Uses the text itself, with the same clicks and keys as a person.
     private static func editing(_ editor: Editor, _ p: Project, _ check: (Bool, String) -> Void, _ wait: (Double) async -> Void,
                                 _ shot: (String) async -> Void, _ dir: URL) async {
@@ -68,7 +156,6 @@ import EditorCore
         guard let id = p.placed.prefix(5).filter({ Tokens.of($0.piece).count > 3 }).max(by: { Tokens.of($0.piece).count < Tokens.of($1.piece).count })?.id else {
             print("  --   no times in the text: editing not tried"); return
         }
-        func texts(_ v: NSView?) -> [WordsView] { (v.map { [$0] } ?? []).flatMap { v in (v as? WordsView).map { [$0] } ?? v.subviews.flatMap { texts($0) } } }
         editor.show(id); await wait(1)
         guard let text = texts(window?.contentView).first(where: { $0.words?.piece?.id == id }), let words = text.words else { check(false, "the text of the piece is on screen"); return }
         let items = words.items.filter { $0.token != nil }, k = items.count / 3
@@ -105,6 +192,8 @@ import EditorCore
         for _ in 0..<240 where editor.exporting != nil { await wait(0.25) }
         let f = try? AVAudioFile(forReading: out), seconds = f.map { Double($0.length) / $0.processingFormat.sampleRate } ?? 0
         check(abs(seconds - editor.project!.duration) < 0.01, String(format: "exported %.2f s in %.1f s", seconds, Date().timeIntervalSince(began)))
+        let level = (try? Loudness.measure(out)) ?? 0
+        check(abs(level - editor.prefs.loudness) < 1, String(format: "the export is at %.1f LUFS", level))
         try? FileManager.default.removeItem(at: out)
         editor.message = nil
         editor.export(to: p.pieces[0].url, reveal: false)

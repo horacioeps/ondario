@@ -9,12 +9,12 @@ public enum Assembly {
         public let missing: [String]
         public let channels: Int
     }
-    static let scale = 48000.0, fade = 0.006
+    static let scale = 48000.0
 
-    public static func build(_ project: Project) async -> Result {
+    public static func build(_ project: Project, sound: Sound = Sound()) async -> Result {
         let comp = AVMutableComposition(), mix = AVMutableAudioMix()
         var edges: [String: [Double]] = [:], tracks: [String: AVMutableCompositionTrack] = [:]
-        var sources: [String: (AVURLAsset, AVAssetTrack, CMTimeRange)] = [:], missing: [String] = [], channels = 1
+        var sources: [String: (AVURLAsset, AVAssetTrack, CMTimeRange)] = [:], missing: [String] = [], channels = 1, mono = Set<String>(), files: [String: [(Double, String)]] = [:]
         func ticks(_ s: Double) -> CMTime { CMTime(value: Int64((s * scale).rounded()), timescale: Int32(scale)) }
         let placed = project.placed
         for (n, p) in placed.enumerated() {
@@ -22,7 +22,7 @@ public enum Assembly {
                 let asset = AVURLAsset(url: p.piece.url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
                 if let t = try? await asset.loadTracks(withMediaType: .audio).first, let range = try? await t.load(.timeRange) {
                     sources[p.piece.file] = (asset, t, range)
-                    if let f = try? await t.load(.formatDescriptions).first, let d = f.audioStreamBasicDescription, d.mChannelsPerFrame > 1 { channels = 2 }
+                    if let f = try? await t.load(.formatDescriptions).first, let d = f.audioStreamBasicDescription { if d.mChannelsPerFrame > 1 { channels = 2 } else { mono.insert(p.piece.file) } }
                 }
             }
             guard let (_, src, range) = sources[p.piece.file] else { missing.append(p.piece.fileName); continue }
@@ -35,6 +35,7 @@ public enum Assembly {
             // In whole samples, and never over what is already there: that would push it forward.
             var at = CMTimeMaximum(ticks(p.start), track.timeRange.end.isValid ? track.timeRange.end : .zero)
             let kept = p.piece.kept
+            files[p.piece.speaker, default: []].append((at.seconds * scale, p.piece.file))
             for (i, k) in kept.enumerated() {
                 let a = ticks(k.start), d = CMTimeMinimum(ticks(k.end) - a, range.duration - a)
                 guard d > .zero else { continue }
@@ -45,12 +46,25 @@ public enum Assembly {
                 at = at + d
             }
         }
+        // In a stereo episode a mono recording sounds on both sides, which is 3 dB more.
+        func level(_ from: Double, _ file: String) -> Fades.Level {
+            Fades.Level(from: from, gain: sound.gains[file].map { channels == 2 && mono.contains(file) ? $0 * 0.5.squareRoot() : $0 } ?? 1)
+        }
         mix.inputParameters = tracks.map { speaker, track in
             let v = AVMutableAudioMixInputParameters(track: track)
-            v.audioTapProcessor = Fades(edges: edges[speaker] ?? []).tap()
+            v.audioTapProcessor = Fades(edges: edges[speaker] ?? [], levels: (files[speaker] ?? []).map(level), fade: sound.fade).tap()
             return v
         }
         return Result(composition: comp, mix: mix, missing: missing, channels: channels)
+    }
+
+    /// For hearing a recording by itself at the volume it has in the episode.
+    public static func mix(for asset: AVAsset, gain: Double) async -> AVAudioMix? {
+        guard let t = try? await asset.loadTracks(withMediaType: .audio).first else { return nil }
+        let v = AVMutableAudioMixInputParameters(track: t), m = AVMutableAudioMix()
+        v.audioTapProcessor = Fades(edges: [], levels: [Fades.Level(from: 0, gain: gain)], fade: 0).tap()
+        m.inputParameters = [v]
+        return m
     }
 
     public enum Failure: LocalizedError {
@@ -64,21 +78,21 @@ public enum Assembly {
         }
     }
 
-    /// Writes what is heard to a WAV: 48 kHz, 24 bits, stereo only if some recording is. The file appears when it is complete.
-    public static func exportWAV(_ project: Project, to url: URL, progress: @escaping @Sendable (Double) -> Void = { _ in }) async throws {
-        let r = await build(project)
+    /// Writes what is heard to a WAV: 48 kHz, stereo only if some recording is. The file appears when it is complete.
+    public static func exportWAV(_ project: Project, to url: URL, sound: Sound = Sound(), bits: Int = 24, progress: @escaping @Sendable (Double) -> Void = { _ in }) async throws {
+        let r = await build(project, sound: sound)
         guard r.missing.isEmpty else { throw Failure.missing(r.missing) }
         let tracks = try await r.composition.loadTracks(withMediaType: .audio), total = project.duration
         guard !tracks.isEmpty, total > 0 else { throw Failure.empty }
         let part = url.deletingLastPathComponent().appendingPathComponent(".\(UUID().uuidString).wav")
         defer { try? FileManager.default.removeItem(at: part) }
-        try write(r, tracks, total, to: part, progress)
+        try write(r, tracks, total, bits, to: part, progress)
         try Task.checkCancellation()
         if FileManager.default.fileExists(atPath: url.path) { _ = try FileManager.default.replaceItemAt(url, withItemAt: part) }
         else { try FileManager.default.moveItem(at: part, to: url) }
     }
 
-    private static func write(_ r: Result, _ tracks: [AVAssetTrack], _ total: Double, to part: URL, _ progress: (Double) -> Void) throws {
+    private static func write(_ r: Result, _ tracks: [AVAssetTrack], _ total: Double, _ bits: Int, to part: URL, _ progress: (Double) -> Void) throws {
         let reader = try AVAssetReader(asset: r.composition)
         let out = AVAssetReaderAudioMixOutput(audioTracks: tracks, audioSettings: [
             AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: scale, AVNumberOfChannelsKey: r.channels,
@@ -86,7 +100,7 @@ public enum Assembly {
         out.audioMix = r.mix
         reader.add(out)
         let file = try AVAudioFile(forWriting: part, settings: [AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: scale,
-            AVNumberOfChannelsKey: r.channels, AVLinearPCMBitDepthKey: 24, AVLinearPCMIsFloatKey: false], commonFormat: .pcmFormatFloat32, interleaved: true)
+            AVNumberOfChannelsKey: r.channels, AVLinearPCMBitDepthKey: bits, AVLinearPCMIsFloatKey: false], commonFormat: .pcmFormatFloat32, interleaved: true)
         guard reader.startReading() else { throw Failure.reading(reader.error?.localizedDescription ?? "the audio can't be read") }
         while !Task.isCancelled {
             let more: Bool = try autoreleasepool {

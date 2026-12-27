@@ -14,6 +14,7 @@ import UniformTypeIdentifiers
 
     let library = Library.standard
     let transport = Transport()
+    lazy var recorder: RecordModel = { let r = RecordModel(library: library); r.editor = self; return r }()
     private let cache = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent(AppInfo.id)
 
     @Published private(set) var entries: [Entry] = []
@@ -26,9 +27,13 @@ import UniformTypeIdentifiers
     /// Asks the text to scroll to a piece. The number makes asking twice for the same one count.
     struct Reveal: Equatable { var piece: UUID; var n: Int }
     @Published private(set) var reveal: Reveal?
+    @Published var tab = Tab.edit
+    @Published var prefs = Preferences.load() { didSet { if prefs != oldValue { preferencesChanged(from: oldValue) } } }
     /// Pauses at least this long are shown and shortened, in seconds.
-    @Published var pauseMinimum: Double { didSet { if Tour.folder == nil { UserDefaults.standard.set(pauseMinimum, forKey: "pauseMinimum") }; measurePauses() } }
-    @Published var pauseTarget: Double { didSet { if Tour.folder == nil { UserDefaults.standard.set(pauseTarget, forKey: "pauseTarget") } } }
+    var pauseMinimum: Double { get { prefs.pauseMinimum } set { prefs.pauseMinimum = newValue } }
+    var pauseTarget: Double { get { prefs.pauseTarget } set { prefs.pauseTarget = newValue } }
+    /// How loud each file is, in LUFS.
+    private var loudness: [String: Double] = [:]
     @Published private(set) var exporting: Double?
     @Published var message: String? { didSet { if let message, Tour.folder != nil { print("  message:", message) } } }
     @Published var choices: [URL] = []
@@ -45,9 +50,8 @@ import UniformTypeIdentifiers
     private var watcher: Timer?
 
     init() {
-        let d = UserDefaults.standard
-        pauseMinimum = d.object(forKey: "pauseMinimum") as? Double ?? 1
-        pauseTarget = d.object(forKey: "pauseTarget") as? Double ?? 0.5
+        for p in [player, original] { p.defaultRate = Float(prefs.speed) }
+        prefs.applyLook()
         refresh()
         player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 30), queue: .main) { [weak self] t in
             MainActor.assumeIsolated { self?.tick(t.seconds) }
@@ -72,6 +76,35 @@ import UniformTypeIdentifiers
         if let end = stopAt, t >= end { pause() }
     }
 
+    // MARK: Settings
+
+    private func preferencesChanged(from old: Preferences) {
+        prefs.save()
+        if prefs.pauseMinimum != old.pauseMinimum || prefs.silenceLevel != old.silenceLevel { measurePauses() }
+        if prefs.levels != old.levels || prefs.loudness != old.loudness || prefs.fade != old.fade { rebuild() }
+        if prefs.speed != old.speed {
+            for p in [player, original] { p.defaultRate = Float(prefs.speed); if p.rate > 0 { p.rate = Float(prefs.speed) } }
+        }
+        if prefs.look != old.look { prefs.applyLook() }
+    }
+    var sound: Sound {
+        Sound(gains: prefs.levels ? loudness.mapValues { Loudness.gain(from: $0, to: prefs.loudness) } : [:], fade: prefs.fade / 1000)
+    }
+    /// The text of the tab that is in view.
+    func zoomText(_ n: Double) {
+        if tab == .document { prefs.documentSize = min(32, max(12, prefs.documentSize + n)) } else { prefs.textSize = min(24, max(11, prefs.textSize + n)) }
+    }
+
+    /// What is heard, speaker by speaker.
+    var cleanText: String {
+        (project?.placed ?? []).compactMap { pl in
+            let t = Tokens.of(pl.piece)
+            let s = t.isEmpty ? pl.piece.transcript?.text ?? "" : pl.piece.visible(t).filter { !pl.piece.isDeleted(t[$0]) }.map { t[$0].text }.joined(separator: " ")
+            return s.isEmpty ? nil : "\(pl.piece.speaker):\n\(s)"
+        }.joined(separator: "\n\n")
+    }
+    func copyText() { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(cleanText, forType: .string) }
+
     // MARK: Projects
 
     func refresh() { entries = library.files.map(Entry.init) }
@@ -83,7 +116,7 @@ import UniformTypeIdentifiers
             let p = try Library.load(u)
             pause()
             file = u; savedAt = Library.modified(u)
-            undoStack = []; redoStack = []; selected = nil; selection = nil; waveforms = [:]; silences = [:]; Tokens.forget()
+            undoStack = []; redoStack = []; selected = nil; selection = nil; waveforms = [:]; silences = [:]; loudness = [:]; Tokens.forget()
             project = p
             transport.time = min(p.position, p.duration)
             if Tour.folder == nil { UserDefaults.standard.set(u.path, forKey: "lastProject") }
@@ -114,9 +147,10 @@ import UniformTypeIdentifiers
         busy = away.isEmpty ? "Reading \(folder.lastPathComponent)…" : "Waiting for iCloud to download \(away.count) files…"
         importTask = Task {
             do {
-                let (p, skipped) = try await Task.detached { try await Importer.project(from: folder, name: Self.projectName(for: folder)) }.value
+                let (read, skipped) = try await Task.detached { try await Importer.project(from: folder, name: Self.projectName(for: folder)) }.value
                 if Task.isCancelled { return }
                 busy = nil
+                var p = read; p.gap = prefs.gap
                 let u = library.newFile(for: p.name)
                 try Library.save(p, to: u)
                 refresh(); open(u)
@@ -218,20 +252,22 @@ import UniformTypeIdentifiers
     private func loadWaveforms() {
         waveTask?.cancel()
         guard let p = project else { return }
-        let urls = p.pieces.map(\.url).filter { waveforms[$0.path] == nil }, cache = cache, minimum = pauseMinimum
+        let urls = p.pieces.map(\.url).filter { waveforms[$0.path] == nil }, cache = cache
         waveTask = Task {
             for u in urls {
-                let r = await Task.detached(priority: .utility) { () -> (Waveform, [ClosedRange<Double>])? in
+                let r = await Task.detached(priority: .utility) { () -> (Waveform, Double?)? in
                     guard let w = try? Waveform.load(u, cache: cache) else { return nil }
-                    return (w, w.silences(minimum: minimum))
+                    return (w, try? Loudness.load(u, cache: cache))
                 }.value
                 if Task.isCancelled { return }
-                if let r { waveforms[u.path] = r.0; silences[u.path] = r.1 }
+                if let r { waveforms[u.path] = r.0; silences[u.path] = r.0.silences(minimum: prefs.pauseMinimum, level: prefs.silenceLevel / 100); loudness[u.path] = r.1 }
             }
+            // Once, when all are known: each time stops the playback for a moment.
+            if !urls.isEmpty, prefs.levels { rebuild() }
         }
     }
 
-    private func measurePauses() { silences = waveforms.mapValues { $0.silences(minimum: pauseMinimum) } }
+    private func measurePauses() { silences = waveforms.mapValues { $0.silences(minimum: prefs.pauseMinimum, level: prefs.silenceLevel / 100) } }
 
     // MARK: Editing by text
 
@@ -291,6 +327,26 @@ import UniformTypeIdentifiers
         change { p in for i in p.pieces.indices where p.pieces[i].included { for r in silences[p.pieces[i].file] ?? [] { p.pieces[i].shorten(r, to: pauseTarget) } } }
     }
     func restorePauses() { change { p in for i in p.pieces.indices { p.pieces[i].cuts.removeAll(where: \.pause) } } }
+
+    // MARK: Recording
+
+    /// From anywhere, one step: the tab opens already recording.
+    func newRecording() { tab = .record; if !recorder.isRecording { recorder.record() } }
+
+    /// A finished recording becomes an episode, or a piece of the open one after the selected piece.
+    func take(_ u: URL, seconds: Double, speaker: String, name: String, newEpisode: Bool) throws {
+        let piece = Piece(file: u.path, duration: seconds, speaker: speaker)
+        if !newEpisode, project != nil {
+            let next = afterSelected
+            change { p in p.pieces.insert(piece, at: next.flatMap { o in p.pieces.firstIndex { $0.id == o } } ?? p.pieces.count) }
+            loadWaveforms()
+        } else {
+            let f = library.newFile(for: name)
+            try Library.save(Project(name: name, folder: u.deletingLastPathComponent().path, gap: prefs.gap, pieces: [piece]), to: f)
+            refresh(); open(f)
+        }
+        tab = .edit; show(piece.id)
+    }
 
     // MARK: Order
 
@@ -357,7 +413,7 @@ import UniformTypeIdentifiers
         guard let f = file else { return }
         let p = NSSavePanel()
         p.allowedContentTypes = [.wav]; p.nameFieldStringValue = f.deletingPathExtension().lastPathComponent + ".wav"
-        p.message = "WAV, 48 kHz, 24 bits: the episode as you hear it."
+        p.message = "WAV, 48 kHz, \(prefs.bits) bits: the episode as you hear it."
         if p.runModal() == .OK, let u = p.url { export(to: u, reveal: true) }
     }
     func export(to u: URL, reveal: Bool) {
@@ -367,10 +423,19 @@ import UniformTypeIdentifiers
             message = "That file is one of the recordings of this episode. Choose another name."; return
         }
         exporting = 0
+        let bits = prefs.bits, target = prefs.levels ? prefs.loudness : nil, cache = cache, base = sound
         exportTask = Task {
             defer { exporting = nil }
             let work = Task.detached {
-                try await Assembly.exportWAV(p, to: u) { x in Task { @MainActor [weak self] in if let e = self?.exporting, x - e > 0.01 { self?.exporting = x } } }
+                // A recording that wasn't measured yet is measured now.
+                var sound = base
+                if let target {
+                    for f in Set(p.pieces.filter(\.included).map(\.file)) where sound.gains[f] == nil {
+                        try Task.checkCancellation()
+                        if let l = try? Loudness.load(URL(fileURLWithPath: f), cache: cache) { sound.gains[f] = Loudness.gain(from: l, to: target) }
+                    }
+                }
+                try await Assembly.exportWAV(p, to: u, sound: sound, bits: bits) { x in Task { @MainActor [weak self] in if let e = self?.exporting, x - e > 0.01 { self?.exporting = x } } }
             }
             do {
                 try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
@@ -385,10 +450,10 @@ import UniformTypeIdentifiers
     private func rebuild() {
         buildTask?.cancel()
         guard let p = project else { return }
-        let resume = transport.playing
+        let resume = transport.playing, sound = sound
         player.pause()
         buildTask = Task {
-            let built = await Assembly.build(p), missing = built.missing
+            let built = await Assembly.build(p, sound: sound), missing = built.missing
             if Task.isCancelled { return }
             let item = AVPlayerItem(asset: built.composition)
             item.audioMix = built.mix
@@ -410,13 +475,15 @@ import UniformTypeIdentifiers
         let cuts = selectedCuts
         guard let p = selectedPiece, let a = cuts.map(\.start).min(), let b = cuts.map(\.end).max() else { return }
         pause(); original.pause()
-        let margin = 1.5
+        let margin = prefs.margin
         if asItWas {
             let item = AVPlayerItem(asset: AVURLAsset(url: p.url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true]))
             item.forwardPlaybackEndTime = CMTime(seconds: min(p.duration, b + margin), preferredTimescale: 48000)
             original.replaceCurrentItem(with: item)
             original.seek(to: CMTime(seconds: max(0, a - margin), preferredTimescale: 48000), toleranceBefore: .zero, toleranceAfter: .zero)
-            original.play()
+            // At the volume it has in the episode, so that only the cut is different.
+            let gain = sound.gains[p.file] ?? 1
+            Task { item.audioMix = await Assembly.mix(for: item.asset, gain: gain); if original.currentItem === item { original.play() } }
         } else if let pl = project?.placed.first(where: { $0.id == p.id }) {
             let at = pl.start + p.heard(at: a)
             seek(at - margin); play(); stopAt = min(at + p.heard(at: b) - p.heard(at: a) + margin, project!.duration)
@@ -458,7 +525,7 @@ import UniformTypeIdentifiers
     /// With an OpenAI key, its text and the word times of this Mac. Without one, or if `here`, everything on this Mac.
     func transcribe(_ pieces: [Piece], here: Bool = false) {
         let key = here ? nil : OpenAI.key
-        var spoken = UserDefaults.standard.string(forKey: "language") ?? ""
+        var spoken = prefs.language
         // This Mac needs to know the language beforehand: the one in Settings, or the one of the text there already is.
         if key == nil, spoken.isEmpty { spoken = MacSpeech.language(of: (project?.pieces ?? []).compactMap { $0.transcript?.text }) }
         guard key != nil || !spoken.isEmpty else { message = "Choose the spoken language in Settings, so this Mac can transcribe it."; return }
