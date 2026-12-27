@@ -5,6 +5,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 NAME="Ondario"          # also in Sources/EditorCore/Model.swift
 ID="com.horacio.ondario"
+# The speech recognition of macOS 26 needs the SDK of Xcode 26. Without it everything else works the same.
+[[ -z "${DEVELOPER_DIR:-}" && -d /Applications/Xcode.app ]] && export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 VERSION=$(<VERSION)
 APP="build/$NAME.app"
 
@@ -39,6 +41,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.music</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>UIDesignRequiresCompatibility</key><true/>
   <key>CFBundleDevelopmentRegion</key><string>en</string>
   <key>CFBundleDocumentTypes</key><array><dict>
     <key>CFBundleTypeName</key><string>Folder of voice notes</string>

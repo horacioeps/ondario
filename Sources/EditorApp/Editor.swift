@@ -1,6 +1,7 @@
 import AVFoundation
 import EditorCore
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Playback time on its own, so that only the playhead moves 30 times a second and not the whole window.
 @MainActor final class Transport: ObservableObject {
@@ -21,12 +22,22 @@ import SwiftUI
     @Published private(set) var waveforms: [String: Waveform] = [:]
     @Published private(set) var silences: [String: [ClosedRange<Double>]] = [:]
     @Published var selected: UUID?
-    @Published var message: String?
+    @Published var selection: WordSelection?
+    /// Asks the text to scroll to a piece. The number makes asking twice for the same one count.
+    struct Reveal: Equatable { var piece: UUID; var n: Int }
+    @Published private(set) var reveal: Reveal?
+    /// Pauses at least this long are shown and shortened, in seconds.
+    @Published var pauseMinimum: Double { didSet { if Tour.folder == nil { UserDefaults.standard.set(pauseMinimum, forKey: "pauseMinimum") }; measurePauses() } }
+    @Published var pauseTarget: Double { didSet { if Tour.folder == nil { UserDefaults.standard.set(pauseTarget, forKey: "pauseTarget") } } }
+    @Published private(set) var exporting: Double?
+    @Published var message: String? { didSet { if let message, Tour.folder != nil { print("  message:", message) } } }
     @Published var choices: [URL] = []
     @Published private(set) var busy: String?
     @Published private(set) var transcribing: Set<UUID> = []
 
-    private let player = AVPlayer()
+    private let player = AVPlayer(), original = AVPlayer()
+    private var stopAt: Double?
+    private var exportTask: Task<Void, Never>?
     private var undoStack: [Project] = [], redoStack: [Project] = []
     private var savedAt = Date.distantPast
     private var dirty = false
@@ -34,6 +45,9 @@ import SwiftUI
     private var watcher: Timer?
 
     init() {
+        let d = UserDefaults.standard
+        pauseMinimum = d.object(forKey: "pauseMinimum") as? Double ?? 1
+        pauseTarget = d.object(forKey: "pauseTarget") as? Double ?? 0.5
         refresh()
         player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 30), queue: .main) { [weak self] t in
             MainActor.assumeIsolated { self?.tick(t.seconds) }
@@ -52,7 +66,11 @@ import SwiftUI
         if let e = entries.first(where: { $0.url.path == last?.path }) ?? entries.first { open(e.url) }
     }
 
-    private func tick(_ t: Double) { if transport.playing, t.isFinite { transport.time = t } }
+    private func tick(_ t: Double) {
+        guard transport.playing, t.isFinite else { return }
+        transport.time = t
+        if let end = stopAt, t >= end { pause() }
+    }
 
     // MARK: Projects
 
@@ -65,10 +83,10 @@ import SwiftUI
             let p = try Library.load(u)
             pause()
             file = u; savedAt = Library.modified(u)
-            undoStack = []; redoStack = []; selected = nil; waveforms = [:]; silences = [:]
+            undoStack = []; redoStack = []; selected = nil; selection = nil; waveforms = [:]; silences = [:]; Tokens.forget()
             project = p
             transport.time = min(p.position, p.duration)
-            UserDefaults.standard.set(u.path, forKey: "lastProject")
+            if Tour.folder == nil { UserDefaults.standard.set(u.path, forKey: "lastProject") }
             rebuild(); loadWaveforms()
         } catch { message = "“\(u.lastPathComponent)” could not be opened: \(error.localizedDescription)" }
     }
@@ -142,10 +160,11 @@ import SwiftUI
 
     private func apply(_ p: Project, rebuilds: Bool) {
         // Keep the playhead on the same words when a piece before it goes in or out.
-        let anchor = place(at: transport.time).map { ($0.id, transport.time - $0.start) }
+        let anchor = place(at: transport.time).map { ($0.id, $0.piece.source(at: transport.time - $0.start)) }
         project = p
+        if let s = selection, !p.pieces.contains(where: { $0.id == s.piece }) { selection = nil }
         if rebuilds {
-            if let (id, offset) = anchor, let now = p.placed.first(where: { $0.id == id }) { transport.time = now.start + offset }
+            if let (id, offset) = anchor, let now = p.placed.first(where: { $0.id == id }) { transport.time = now.start + now.piece.heard(at: offset) }
             transport.time = min(transport.time, p.duration)
             rebuild()
         }
@@ -199,18 +218,167 @@ import SwiftUI
     private func loadWaveforms() {
         waveTask?.cancel()
         guard let p = project else { return }
-        let urls = p.pieces.map(\.url).filter { waveforms[$0.path] == nil }, cache = cache
+        let urls = p.pieces.map(\.url).filter { waveforms[$0.path] == nil }, cache = cache, minimum = pauseMinimum
         waveTask = Task {
             for u in urls {
                 let r = await Task.detached(priority: .utility) { () -> (Waveform, [ClosedRange<Double>])? in
                     guard let w = try? Waveform.load(u, cache: cache) else { return nil }
-                    return (w, w.silences())
+                    return (w, w.silences(minimum: minimum))
                 }.value
                 if Task.isCancelled { return }
                 if let r { waveforms[u.path] = r.0; silences[u.path] = r.1 }
             }
         }
     }
+
+    private func measurePauses() { silences = waveforms.mapValues { $0.silences(minimum: pauseMinimum) } }
+
+    // MARK: Editing by text
+
+    func edit(_ id: UUID, _ body: (inout Piece) -> Void) { change { p in if let i = p.pieces.firstIndex(where: { $0.id == id }) { body(&p.pieces[i]) } } }
+    func piece(_ id: UUID?) -> Piece? { project?.pieces.first { $0.id == id } }
+    private var selectedPiece: Piece? { piece(selection?.piece) }
+
+    /// The cuts under the selection.
+    var selectedCuts: [Cut] {
+        guard let s = selection, let p = selectedPiece else { return [] }
+        if let r = s.pause { return p.shortening(of: r).map { [$0] } ?? [] }
+        let t = Tokens.of(p)
+        return p.cuts.filter { c in !c.pause && s.tokens.contains { t.indices.contains($0) && t[$0].middle >= c.start && t[$0].middle < c.end } }
+    }
+    var canRestore: Bool { !selectedCuts.isEmpty }
+    var canDelete: Bool {
+        guard let s = selection, let p = selectedPiece else { return false }
+        if let r = s.pause { return p.shortening(of: r) == nil && r.upperBound - r.lowerBound > pauseTarget + 0.05 }
+        let t = Tokens.of(p)
+        return s.tokens.contains { t.indices.contains($0) && !p.isDeleted(t[$0]) }
+    }
+    func deleteSelection() {
+        guard canDelete, let s = selection, let p = selectedPiece else { return }
+        if let r = s.pause { edit(p.id) { $0.shorten(r, to: pauseTarget) } }
+        else { edit(p.id) { $0.setDeleted(true, s.tokens, tokens: Tokens.of(p), wave: waveforms[p.file]) } }
+    }
+    func restoreSelection() {
+        guard canRestore, let s = selection, let p = selectedPiece else { return }
+        if let r = s.pause { edit(p.id) { $0.restorePause(r) } }
+        else { edit(p.id) { $0.setDeleted(false, s.tokens, tokens: Tokens.of(p), wave: waveforms[p.file]) } }
+    }
+    /// For a fragment of a long recording: the piece becomes just those words.
+    func keepOnlySelection() {
+        guard let s = selection, s.pause == nil, let p = selectedPiece else { return }
+        let t = Tokens.of(p), seen = p.visible(t), r = s.tokens.clamped(to: seen)
+        guard !r.isEmpty else { return }
+        let w = p.window, wave = waveforms[p.file]
+        let before = r.lowerBound > seen.lowerBound ? t[r.lowerBound - 1].end : w.start, after = r.upperBound < seen.upperBound ? t[r.upperBound].start : w.end
+        let a = t[r.lowerBound].start, b = t[r.upperBound - 1].end
+        let from = wave?.quietest(near: a, from: max(w.start, max(before, a - 0.25) - 0.05), to: a + 0.03) ?? a
+        let to = wave?.quietest(near: b, from: b - 0.03, to: min(w.end, min(after, b + 0.25) + 0.05)) ?? b
+        edit(p.id) { $0.from = from; $0.to = to }
+    }
+
+    struct Pauses { var count = 0, seconds = 0.0 }
+    /// What shortening every long pause would do.
+    var pausesToShorten: Pauses {
+        var out = Pauses()
+        for p in project?.pieces ?? [] where p.included {
+            var q = p; for r in silences[p.file] ?? [] where p.shortening(of: r) == nil { let n = q.cuts.count; q.shorten(r, to: pauseTarget); if q.cuts.count > n { out.count += 1 } }
+            out.seconds += p.length - q.length
+        }
+        return out
+    }
+    var shortened: Int { (project?.pieces ?? []).reduce(0) { $0 + $1.cuts.filter(\.pause).count } }
+    func shortenPauses() {
+        change { p in for i in p.pieces.indices where p.pieces[i].included { for r in silences[p.pieces[i].file] ?? [] { p.pieces[i].shorten(r, to: pauseTarget) } } }
+    }
+    func restorePauses() { change { p in for i in p.pieces.indices { p.pieces[i].cuts.removeAll(where: \.pause) } } }
+
+    // MARK: Order
+
+    /// Moves a piece before another, or to the end.
+    func move(_ id: UUID, before other: UUID?) {
+        guard id != other else { return }
+        change { p in
+            guard let i = p.pieces.firstIndex(where: { $0.id == id }) else { return }
+            let x = p.pieces.remove(at: i)
+            p.pieces.insert(x, at: other.flatMap { o in p.pieces.firstIndex { $0.id == o } } ?? p.pieces.count)
+        }
+    }
+    func shift(_ n: Int) {
+        guard let id = selected, let i = project?.pieces.firstIndex(where: { $0.id == id }), project!.pieces.indices.contains(i + n) else { return }
+        change { $0.pieces.swapAt(i, i + n) }
+        show(id)
+    }
+    func split() {
+        guard let pl = place(at: transport.time), transport.time <= pl.end,
+              let (a, b) = pl.piece.split(at: pl.piece.source(at: transport.time - pl.start), wave: waveforms[pl.piece.file]) else {
+            message = "Move the playhead inside a piece to split it."; return
+        }
+        change { p in if let i = p.pieces.firstIndex(where: { $0.id == pl.id }) { p.pieces[i] = a; p.pieces.insert(b, at: i + 1) } }
+        selection = nil; selected = b.id
+    }
+    func remove(_ id: UUID) { change { $0.pieces.removeAll { $0.id == id } }; if selected == id { selected = nil } }
+
+    func chooseAudio(before other: UUID?) {
+        let p = NSOpenPanel()
+        p.canChooseFiles = true; p.canChooseDirectories = false; p.allowsMultipleSelection = true; p.allowedContentTypes = [.audio, .movie]
+        p.prompt = "Add"; p.message = "Choose recordings to add to this episode. Your files are never changed."
+        if p.runModal() == .OK { insert(p.urls, before: other) }
+    }
+    /// The piece after the selected one, which is where new audio goes.
+    var afterSelected: UUID? {
+        guard let p = project, let i = p.pieces.firstIndex(where: { $0.id == selected }), i + 1 < p.pieces.count else { return nil }
+        return p.pieces[i + 1].id
+    }
+    func insert(_ files: [URL], before other: UUID?) {
+        let files = Importer.ordered(files.filter(Importer.isAudio))
+        guard !files.isEmpty, let target = file else { return }
+        let away = Importer.onlyInCloud(files)
+        away.forEach { try? FileManager.default.startDownloadingUbiquitousItem(at: $0.resolvingSymlinksInPath()) }
+        busy = away.isEmpty ? "Adding audio…" : "Waiting for iCloud to download \(away.count) files…"
+        importTask = Task {
+            let added = await Task.detached { () -> [Piece] in
+                var out: [Piece] = []
+                for f in files { if let p = await Importer.piece(from: f, speaker: "Added") { out.append(p) } }
+                return out
+            }.value
+            guard !Task.isCancelled, file == target else { return }
+            busy = nil
+            change { p in p.pieces.insert(contentsOf: added, at: other.flatMap { o in p.pieces.firstIndex { $0.id == o } } ?? p.pieces.count) }
+            loadWaveforms()
+            if let id = added.first?.id { show(id) }
+            if added.count < files.count { message = "\(files.count - added.count) files could not be opened and were not added." }
+        }
+    }
+    func show(_ id: UUID) { selected = id; reveal = Reveal(piece: id, n: (reveal?.n ?? 0) + 1) }
+
+    // MARK: Export
+
+    func chooseExport() {
+        guard let f = file else { return }
+        let p = NSSavePanel()
+        p.allowedContentTypes = [.wav]; p.nameFieldStringValue = f.deletingPathExtension().lastPathComponent + ".wav"
+        p.message = "WAV, 48 kHz, 24 bits: the episode as you hear it."
+        if p.runModal() == .OK, let u = p.url { export(to: u, reveal: true) }
+    }
+    func export(to u: URL, reveal: Bool) {
+        guard let p = project, exporting == nil else { return }
+        // Writing over one of the recordings would destroy it.
+        guard !p.pieces.contains(where: { $0.url.resolvingSymlinksInPath().standardizedFileURL == u.resolvingSymlinksInPath().standardizedFileURL }) else {
+            message = "That file is one of the recordings of this episode. Choose another name."; return
+        }
+        exporting = 0
+        exportTask = Task {
+            defer { exporting = nil }
+            let work = Task.detached {
+                try await Assembly.exportWAV(p, to: u) { x in Task { @MainActor [weak self] in if let e = self?.exporting, x - e > 0.01 { self?.exporting = x } } }
+            }
+            do {
+                try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
+                if reveal { NSWorkspace.shared.activateFileViewerSelecting([u]) }
+            } catch is CancellationError {} catch { message = error.localizedDescription }
+        }
+    }
+    func cancelExport() { exportTask?.cancel() }
 
     // MARK: Playback
 
@@ -220,9 +388,11 @@ import SwiftUI
         let resume = transport.playing
         player.pause()
         buildTask = Task {
-            let (comp, missing) = await Assembly.composition(for: p)
+            let built = await Assembly.build(p), missing = built.missing
             if Task.isCancelled { return }
-            player.replaceCurrentItem(with: AVPlayerItem(asset: comp))
+            let item = AVPlayerItem(asset: built.composition)
+            item.audioMix = built.mix
+            player.replaceCurrentItem(with: item)
             await player.seek(to: CMTime(seconds: transport.time, preferredTimescale: 48000), toleranceBefore: .zero, toleranceAfter: .zero)
             if Task.isCancelled { return }
             if resume { player.play() }
@@ -230,50 +400,99 @@ import SwiftUI
         }
     }
 
-    func mute() { player.isMuted = true }
-    func playPause() { transport.playing ? pause() : play() }
+    func mute() { player.isMuted = true; original.isMuted = true }
+    func playPause() {
+        if original.rate > 0 { original.pause() } else if transport.playing { pause() } else { play() }
+    }
+
+    /// The seconds around the selected cut: the recording as it was, or the episode as it is.
+    func hear(original asItWas: Bool) {
+        let cuts = selectedCuts
+        guard let p = selectedPiece, let a = cuts.map(\.start).min(), let b = cuts.map(\.end).max() else { return }
+        pause(); original.pause()
+        let margin = 1.5
+        if asItWas {
+            let item = AVPlayerItem(asset: AVURLAsset(url: p.url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true]))
+            item.forwardPlaybackEndTime = CMTime(seconds: min(p.duration, b + margin), preferredTimescale: 48000)
+            original.replaceCurrentItem(with: item)
+            original.seek(to: CMTime(seconds: max(0, a - margin), preferredTimescale: 48000), toleranceBefore: .zero, toleranceAfter: .zero)
+            original.play()
+        } else if let pl = project?.placed.first(where: { $0.id == p.id }) {
+            let at = pl.start + p.heard(at: a)
+            seek(at - margin); play(); stopAt = min(at + p.heard(at: b) - p.heard(at: a) + margin, project!.duration)
+        } else { message = "This piece is left out of the episode. Include it to hear the edit." }
+    }
+    var hearingOriginal: Bool { original.rate > 0 }
     func play() {
         guard let p = project, p.duration > 0 else { return }
         if transport.time >= p.duration - 0.05 { seek(0) }
+        original.pause(); stopAt = nil
         transport.playing = true; player.play()
     }
-    func pause() { guard transport.playing else { return }; transport.playing = false; player.pause(); saveNow() }
+    func pause() { guard transport.playing else { return }; transport.playing = false; stopAt = nil; player.pause(); saveNow() }
     func seek(_ t: Double) {
         let t = min(max(0, t), project?.duration ?? 0)
         transport.time = t
         player.seek(to: CMTime(seconds: t, preferredTimescale: 48000), toleranceBefore: .zero, toleranceAfter: .zero)
     }
-    func seek(piece id: UUID, offset: Double) {
+    /// `offset` is a time of the recording, whatever has been cut before it.
+    func seek(piece id: UUID, offset: Double, reveal: Bool = true) {
+        if reveal { show(id) } else { selected = id }
         guard let pl = project?.placed.first(where: { $0.id == id }) else { return }
-        selected = id; seek(pl.start + offset)
+        seek(pl.start + pl.piece.heard(at: offset))
     }
     func step(_ n: Int) {
         guard let pl = project?.placed, !pl.isEmpty else { return }
         let i = pl.lastIndex { $0.start <= transport.time + 0.001 } ?? 0
         let j = min(max(0, i + n), pl.count - 1)
-        seek(piece: pl[j].id, offset: 0)
+        seek(piece: pl[j].id, offset: pl[j].piece.window.start)
     }
 
     // MARK: Transcription
 
-    /// Minutes that would be sent, so the cost is known before accepting.
-    var pending: [Piece] { (project?.pieces ?? []).filter { ($0.transcript?.words ?? []).isEmpty } }
+    /// Pieces of the episode without a time for every word.
+    var pending: [Piece] { (project?.pieces ?? []).filter { $0.included && ($0.transcript?.words ?? []).isEmpty } }
+    /// Seconds that would be sent, so the cost is known before accepting. A file used twice is sent once.
+    var pendingSeconds: Double { Dictionary(pending.map { ($0.file, $0.duration) }) { a, _ in a }.values.reduce(0, +) }
 
-    func transcribe(_ pieces: [Piece]) {
-        guard let key = OpenAI.key else { message = OpenAI.Failure.noKey.localizedDescription; return }
-        let language = UserDefaults.standard.string(forKey: "language") ?? ""
-        let target = file
+    /// With an OpenAI key, its text and the word times of this Mac. Without one, or if `here`, everything on this Mac.
+    func transcribe(_ pieces: [Piece], here: Bool = false) {
+        let key = here ? nil : OpenAI.key
+        var spoken = UserDefaults.standard.string(forKey: "language") ?? ""
+        // This Mac needs to know the language beforehand: the one in Settings, or the one of the text there already is.
+        if key == nil, spoken.isEmpty { spoken = MacSpeech.language(of: (project?.pieces ?? []).compactMap { $0.transcript?.text }) }
+        guard key != nil || !spoken.isEmpty else { message = "Choose the spoken language in Settings, so this Mac can transcribe it."; return }
+        let language = spoken, target = file, cache = cache
         transcribing.formUnion(pieces.map(\.id))
         Task {
             defer { transcribing.subtract(pieces.map(\.id)) }
-            for piece in pieces {
-                do {
-                    let t = try await OpenAI.transcribe(piece.url, language: language, key: key)
-                    guard file == target else { return }
-                    change(rebuilds: false) { p in if let i = p.pieces.firstIndex(where: { $0.id == piece.id }) { p.pieces[i].transcript = t } }
-                    transcribing.remove(piece.id)
-                } catch { message = error.localizedDescription; return }
+            await withTaskGroup(of: (String, Result<Transcript, Error>).self) { group in
+                var left = Array(Set(pieces.map(\.file))), running = 0
+                while !left.isEmpty || running > 0 {
+                    while running < 3, let f = left.popLast() {
+                        group.addTask { (f, await Self.transcript(of: URL(fileURLWithPath: f), language: language, key: key, cache: cache)) }
+                        running += 1
+                    }
+                    guard let (f, result) = await group.next() else { return }
+                    running -= 1
+                    guard file == target else { group.cancelAll(); return }
+                    switch result {
+                    case .success(let t):
+                        change(rebuilds: false) { p in for i in p.pieces.indices where p.pieces[i].file == f { p.pieces[i].transcript = t } }
+                        transcribing.subtract(pieces.filter { $0.file == f }.map(\.id))
+                    case .failure(let e): message = e.localizedDescription; left = []
+                    }
+                }
             }
         }
+    }
+
+    nonisolated private static func transcript(of u: URL, language: String, key: String?, cache: URL) async -> Result<Transcript, Error> {
+        do {
+            guard let key else { return .success(try await MacSpeech.transcribe(u, language: language)) }
+            let breaks = (try? Waveform.load(u, cache: cache))?.breaks() ?? []
+            let t = try await OpenAI.transcribe(u, language: language, key: key, breaks: breaks)
+            return .success(await MacSpeech.retimed(t, u, language: language))
+        } catch { return .failure(error) }
     }
 }

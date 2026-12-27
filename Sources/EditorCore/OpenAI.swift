@@ -38,12 +38,27 @@ public enum OpenAI {
     }
 
     /// Transcribes with a time for every word. `language` is an ISO code, or empty to detect it.
-    public static func transcribe(_ url: URL, language: String, key: String) async throws -> Transcript {
+    /// `breaks` divides long recordings: the API takes 25 MB at most.
+    public static func transcribe(_ url: URL, language: String, key: String, breaks: [Double] = []) async throws -> Transcript {
+        guard !breaks.isEmpty else { return try await part(url, nil, language: language, key: key) }
+        var all = Transcript(text: "")
+        for (a, b) in zip([0] + breaks, breaks.map(Optional.some) + [nil]) {
+            let range = CMTimeRange(start: CMTime(seconds: a, preferredTimescale: 48000), end: b.map { CMTime(seconds: $0, preferredTimescale: 48000) } ?? .positiveInfinity)
+            let t = try await part(url, range, language: language, key: key)
+            let move = { (x: Timed) in Timed(text: x.text, start: x.start + a, end: x.end + a) }
+            all.text += (all.text.isEmpty ? "" : " ") + t.text
+            all.segments += t.segments.map(move); all.words += t.words.map(move)
+        }
+        return all
+    }
+
+    private static func part(_ url: URL, _ range: CMTimeRange?, language: String, key: String) async throws -> Transcript {
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".m4a")
         defer { try? FileManager.default.removeItem(at: tmp) }
-        // The API refuses .opus, and an M4A stays far below its 25 MB limit.
+        // The API refuses .opus, so everything goes as M4A.
         guard let ex = AVAssetExportSession(asset: AVURLAsset(url: url), presetName: AVAssetExportPresetAppleM4A) else { throw Failure.export(url.lastPathComponent) }
         ex.outputURL = tmp; ex.outputFileType = .m4a
+        if let range { ex.timeRange = range }
         await ex.export()
         guard ex.status == .completed, let audio = try? Data(contentsOf: tmp) else { throw Failure.export(url.lastPathComponent) }
 

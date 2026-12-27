@@ -32,11 +32,24 @@ public struct Piece: Codable, Equatable, Identifiable, Sendable {
     public var kind: String
     public var included: Bool
     public var transcript: Transcript?
+    /// What isn't heard, in seconds of the file.
+    public var cuts: [Cut]
+    /// The part of the file that is used. Without them, all of it.
+    public var from: Double?, to: Double?
 
     public init(id: UUID = UUID(), file: String, duration: Double, speaker: String, kind: String = "",
-                included: Bool = true, transcript: Transcript? = nil) {
+                included: Bool = true, transcript: Transcript? = nil, cuts: [Cut] = []) {
         self.id = id; self.file = file; self.duration = duration; self.speaker = speaker
-        self.kind = kind; self.included = included; self.transcript = transcript
+        self.kind = kind; self.included = included; self.transcript = transcript; self.cuts = cuts
+    }
+    public init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id); file = try c.decode(String.self, forKey: .file)
+        duration = try c.decode(Double.self, forKey: .duration); speaker = try c.decode(String.self, forKey: .speaker)
+        kind = try c.decode(String.self, forKey: .kind); included = try c.decode(Bool.self, forKey: .included)
+        transcript = try c.decodeIfPresent(Transcript.self, forKey: .transcript)
+        cuts = try c.decodeIfPresent([Cut].self, forKey: .cuts) ?? []  // projects of version 0.1 have none
+        from = try c.decodeIfPresent(Double.self, forKey: .from); to = try c.decodeIfPresent(Double.self, forKey: .to)
     }
     public var url: URL { URL(fileURLWithPath: file) }
     public var fileName: String { url.lastPathComponent }
@@ -65,16 +78,19 @@ public struct Project: Codable, Equatable, Sendable {
     public struct Placed: Identifiable, Sendable {
         public let piece: Piece
         public let start: Double
-        public var end: Double { start + piece.duration }
+        public let end: Double
         public var id: UUID { piece.id }
     }
 
     /// The included pieces with their time in the episode.
     public var placed: [Placed] {
-        var t = 0.0
-        return pieces.filter(\.included).map { p in
-            defer { t += p.duration + gap }
-            return Placed(piece: p, start: t)
+        var t = 0.0, last: Piece?
+        return pieces.compactMap { p in
+            let length = p.included ? p.length : 0
+            guard length > 0 else { return nil }
+            if let last, !last.continues(in: p) { t += gap }
+            defer { t += length; last = p }
+            return Placed(piece: p, start: t, end: t + length)
         }
     }
 

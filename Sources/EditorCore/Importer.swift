@@ -28,7 +28,10 @@ public enum Importer {
 
     /// Files that iCloud has taken off this Mac. Reading one waits until it is downloaded again.
     public static func onlyInCloud(_ folder: URL) -> [URL] {
-        audioFiles(in: folder).filter { u in
+        onlyInCloud(audioFiles(in: folder))
+    }
+    public static func onlyInCloud(_ files: [URL]) -> [URL] {
+        files.filter { u in
             var s = stat()
             return stat(u.path, &s) == 0 && s.st_flags & UInt32(SF_DATALESS) != 0
         }
@@ -71,19 +74,26 @@ public enum Importer {
         }.map(\.0)
     }
 
+    /// One file on its own, to add it to an episode.
+    public static func piece(from url: URL, speaker: String) async -> Piece? {
+        await piece(from: url, TranscriptFinder(audioFolder: url.deletingLastPathComponent()), speaker: speaker)
+    }
+
+    private static func piece(from url: URL, _ finder: TranscriptFinder, speaker: String) async -> Piece? {
+        let asset = AVURLAsset(url: url)
+        guard let tracks = try? await asset.loadTracks(withMediaType: .audio), !tracks.isEmpty,
+              let d = try? await asset.load(.duration).seconds, d.isFinite, d > 0 else { return nil }
+        let stem = url.deletingPathExtension().lastPathComponent, info = parse(stem)
+        return Piece(file: url.path, duration: d, speaker: info.speaker ?? speaker, kind: info.kind, transcript: finder.transcript(for: stem))
+    }
+
+    public static func isAudio(_ url: URL) -> Bool { extensions.contains(url.pathExtension.lowercased()) }
+
     public static func project(from folder: URL, name: String? = nil) async throws -> (Project, skipped: [String]) {
         let finder = TranscriptFinder(audioFolder: folder)
         var pieces: [Piece] = [], skipped: [String] = []
         for url in ordered(audioFiles(in: folder)) {
-            let asset = AVURLAsset(url: url)
-            guard let tracks = try? await asset.loadTracks(withMediaType: .audio), !tracks.isEmpty,
-                  let d = try? await asset.load(.duration).seconds, d.isFinite, d > 0 else {
-                skipped.append(url.lastPathComponent); continue
-            }
-            let stem = url.deletingPathExtension().lastPathComponent
-            let info = parse(stem)
-            pieces.append(Piece(file: url.path, duration: d, speaker: info.speaker ?? "Guest", kind: info.kind,
-                                transcript: finder.transcript(for: stem)))
+            if let p = await piece(from: url, finder, speaker: "Guest") { pieces.append(p) } else { skipped.append(url.lastPathComponent) }
         }
         guard !pieces.isEmpty else { throw Failure.noAudio(folder.lastPathComponent) }
         return (Project(name: name ?? folder.lastPathComponent, folder: folder.path, pieces: pieces), skipped)

@@ -2,32 +2,33 @@
 
 **A light, native Mac editor for podcasts made of voice notes.** Import a folder of recordings and see the episode already assembled: one track per speaker, the file each piece comes from, and the transcript under the sound.
 
-![Ondario: three speakers on their own tracks, each piece with its waveform, file and text, and the transcript below](docs/screenshot.png)
+![Ondario: three speakers on their own tracks; in the text, two words are struck through and a pause has been shortened](docs/screenshot.png)
 
 <sub>The episode in the pictures is invented. `scripts/make_demo.py` makes it with the Mac's own voices.</sub>
 
 **[Download for Mac](https://github.com/horacioeps/ondario/releases/latest)** · macOS 14 or later, Apple silicon and Intel
 
-> This is version 0.1: it shows, plays and selects. Cutting audio by deleting words comes next. See the [roadmap](#roadmap).
-
 ## What it does
 
 - **From a folder to an episode.** Voice notes are placed in the order they were recorded. It understands the names WhatsApp gives on iPhone, Android and Mac, and opens its `.opus` files without converting them.
-- **One track per speaker,** with the waveform and the original file of every piece. One click shows the file in the Finder.
-- **The transcript under each piece.** Click a sentence to hear it. Pauses longer than a second show how long they last, like `[2.1 s]`.
-- **In or out.** Untick a piece and the episode closes the gap. Nothing is deleted.
-- **Your recordings are never changed,** copied or moved. A project only stores where they are.
+- **Cut by deleting words.** Select words in the transcript and press ⌫. They are struck through and no longer heard. Select them again to bring them back.
+- **Hear every cut before and after.** One button plays the original around the cut, another the edited version. A six-millisecond fade on each side keeps cuts from clicking.
+- **Shorten long pauses,** one by one or all at once: you choose which are long and what they become.
+- **Reorder and combine.** Drag pieces, split them, and add recordings from any other folder. From a long recording you can keep only the words you select.
+- **One track per speaker,** with the waveform and the original file of every piece. Untick a piece and the episode closes the gap.
+- **Export to WAV,** 48 kHz and 24 bits.
+- **Your recordings are never changed,** copied or moved. A project only stores where they are and what is cut.
 - **Saves by itself,** also where you left off. Undo goes back 100 steps.
-- **Light.** The app takes 1.5 MB of disk. In our tests it used 60 to 95 MB of memory, with episodes from 1 to 91 minutes.
+- **Light.** The app takes about 3 MB of disk and, in our tests, 65 to 90 MB of memory while playing episodes from 1 to 91 minutes.
 - **Open to other programs.** A project is one JSON file in `~/Music/Ondario`. If a script or an agent such as Claude Code changes it, the window updates, and you can undo it.
 
-![A closer look: the text sits under the sound where it is spoken](docs/zoomed.png)
+![The whole episode at a glance, with every piece on the track of its speaker](docs/whole.png)
 
 ## Install
 
 Download the zip from [Releases](https://github.com/horacioeps/ondario/releases/latest), open it and move Ondario to Applications. The app is signed and notarized by Apple.
 
-Or build it yourself, with Xcode or its Command Line Tools and no other dependencies:
+Or build it yourself, with Xcode 26 and no other dependencies. The Command Line Tools are enough if you don't need transcription on the Mac:
 
 ```bash
 git clone https://github.com/horacioeps/ondario.git
@@ -39,15 +40,20 @@ To try it without recordings of your own, run `python3 scripts/make_demo.py ~/De
 
 ## Transcripts and keys
 
-**You don't need any key** to import, see, play and select. Ondario reads transcripts you already have: Whisper `.json` or plain `.txt` files with the same name as the audio, next to it or in a folder whose name starts with `transcri`. With plain text you can read, but not jump to a sentence, because it has no times.
+To cut by words, the text needs a time for each word. Press **Transcribe** in the toolbar. There are two ways:
 
-To transcribe inside the app you need your own OpenAI key:
+| | Without a key | With your own OpenAI key |
+|---|---|---|
+| Where | On your Mac; nothing is sent | The audio is sent to OpenAI |
+| Needs | macOS 26, Apple silicon and a language your Mac already has | A key from [platform.openai.com/api-keys](https://platform.openai.com/api-keys) |
+| Cost | Free | OpenAI charges your account |
+| Text | Plainer | Better punctuation and names |
 
-1. Create one at [platform.openai.com/api-keys](https://platform.openai.com/api-keys).
-2. In Ondario, open **Settings** (⌘,), paste it and press **Save**.
-3. Press **Transcribe** in the toolbar. It says how much audio will be sent before sending it.
+To use a key, open **Settings** (⌘,), paste it and press **Save**. It is stored in the macOS Keychain, never in a project or in this repository.
 
-The key is stored in the macOS Keychain, never in a project or in this repository. OpenAI receives the audio of those pieces and charges your account. Nothing else leaves your Mac.
+With a key on macOS 26, Ondario takes the text from OpenAI and the word times from your Mac, which are more exact. On earlier systems cuts rely on OpenAI's times, often a fifth of a second off: listen to each cut.
+
+Ondario also reads transcripts you already have: Whisper `.json` or plain `.txt` files with the same name as the audio, next to it or in a folder whose name starts with `transcri`. With times per sentence you can delete whole sentences; with plain text you can only read.
 
 ## File names
 
@@ -68,14 +74,20 @@ episode_R01_03_nora_answer.m4a
 | Space | Play or pause |
 | ← → | 5 seconds back or forward |
 | ⌘← ⌘→ | Previous or next piece |
+| ⌫ | Delete the selected words, or shorten the selected pause |
+| ⌘R | Restore them |
+| ⌘J ⇧⌘J | Hear the cut: edited, original |
+| ⌘K | Split at the playhead |
+| ⌥⌘↑ ⌥⌘↓ | Move the piece earlier or later |
+| ⇧⌘O | Add audio to the episode |
+| ⇧⌘S | Export WAV |
 | ⌘E | Include or leave out the selected piece |
 | ⌘Z ⇧⌘Z | Undo, redo |
 | ⌘ + scroll, or pinch | Zoom |
 
 ## Roadmap
 
-- **0.2 Edit by text:** delete words and the audio is cut, shorten long pauses, reorder pieces, hear each cut before and after.
-- **0.3 Sound and export:** loudness, matching voices, export, Auphonic with your own key, checking the final file, chapters.
+- **0.3 Sound:** loudness, matching voices, Auphonic with your own key, checking the final file, chapters.
 - **0.4 Music and structure:** music by name and under speech, markers, effects, a view of the episode by layers.
 - **0.5 AI, clips and languages:** an assistant that edits the project, clips from selected text, other languages with your own cloned voice.
 
@@ -83,7 +95,7 @@ episode_R01_03_nora_answer.m4a
 
 | Folder | What it holds |
 |---|---|
-| `Sources/EditorCore` | Import, transcripts, waveforms, assembly, project files |
+| `Sources/EditorCore` | Import, transcripts, cuts, waveforms, assembly, export, project files |
 | `Sources/EditorApp` | The Mac app |
 | `Sources/SelfTest` | Tests that build audio, assemble it and measure the result: `swift run SelfTest` |
 | `scripts` | App bundle, icon and demo episode |

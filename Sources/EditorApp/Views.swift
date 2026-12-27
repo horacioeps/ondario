@@ -1,10 +1,12 @@
 import EditorCore
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct MainView: View {
     @ObservedObject var editor: Editor
     @StateObject private var handle = TimelineHandle()
     @State private var askTranscribe = false
+    @State private var showPauses = false
     @Environment(\.controlActiveState) private var active
 
     var body: some View {
@@ -30,6 +32,7 @@ struct MainView: View {
                 VSplitView {
                     Timeline(editor: editor, transport: editor.transport, handle: handle).frame(minHeight: 180, idealHeight: 330)
                     ScriptView(editor: editor, transport: editor.transport, project: p).frame(minHeight: 160)
+                        .overlay(alignment: .bottom) { SelectionBar(editor: editor) }
                 }
                 .navigationTitle(p.name)
                 .navigationSubtitle("\(p.placed.count) of \(p.pieces.count) pieces · \(clock(p.duration))")
@@ -53,10 +56,19 @@ struct MainView: View {
                 Button { askTranscribe = true } label: { Label("Transcribe", systemImage: "text.badge.plus") }
                     .help("Transcribe the pieces that have no time for each word")
                     .disabled(editor.pending.isEmpty || !editor.transcribing.isEmpty)
+                Button { showPauses = true } label: { Label("Pauses", systemImage: "timer") }.help("Shorten the long pauses").disabled(editor.project == nil)
+                    .popover(isPresented: $showPauses, arrowEdge: .bottom) { PausesView(editor: editor) }
+                Button { editor.chooseExport() } label: { Label("Export WAV", systemImage: "square.and.arrow.up") }.help("Export the episode as WAV")
+                    .disabled(editor.project == nil || editor.exporting != nil)
             }.id(active) }
         }
         .overlay(alignment: .bottom) {
-            if let b = editor.busy ?? (editor.transcribing.isEmpty ? nil : "Transcribing, \(editor.transcribing.count) left…") {
+            if let x = editor.exporting {
+                HStack(spacing: 8) {
+                    ProgressView(value: x).frame(width: 140); Text("Exporting…")
+                    Button("Cancel") { editor.cancelExport() }.buttonStyle(.borderless)
+                }.padding(.horizontal, 14).padding(.vertical, 8).background(.regularMaterial, in: Capsule()).padding()
+            } else if let b = editor.busy ?? (editor.transcribing.isEmpty ? nil : "Transcribing, \(editor.transcribing.count) left…") {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small); Text(b)
                     if editor.busy != nil { Button("Cancel") { editor.cancelImport() }.buttonStyle(.borderless) }
@@ -64,10 +76,11 @@ struct MainView: View {
                     .padding(.horizontal, 14).padding(.vertical, 8).background(.regularMaterial, in: Capsule()).padding()
             }
         }
-        .confirmationDialog("Transcribe \(editor.pending.count) pieces with OpenAI?", isPresented: $askTranscribe) {
+        .confirmationDialog("Transcribe \(editor.pending.count) pieces \(OpenAI.key == nil ? "on this Mac" : "with OpenAI")?", isPresented: $askTranscribe) {
             Button("Transcribe") { editor.transcribe(editor.pending) }
         } message: {
-            Text("\(clock(editor.pending.map(\.duration).reduce(0, +))) of audio will be sent to OpenAI and charged to your own key. Existing text in those pieces is replaced.")
+            Text((OpenAI.key == nil ? "\(clock(editor.pendingSeconds)) of audio. Nothing is sent. It needs macOS 26 and the spoken language chosen in Settings. With an OpenAI key the text is better."
+                : "\(clock(editor.pendingSeconds)) of audio will be sent to OpenAI and charged to your own key.") + " The text is replaced by one with a time for every word, which is what lets you cut by deleting words.")
         }
         .alert(AppInfo.name, isPresented: Binding(get: { editor.message != nil }, set: { if !$0 { editor.message = nil } })) {
             Button("OK") {}
@@ -127,13 +140,18 @@ struct ScriptView: View {
                         PieceRow(editor: editor, transport: transport, piece: piece, number: i + 1, start: starts[piece.id],
                                  color: Color(nsColor: Palette.color(piece.speaker, in: project)), speakers: project.speakers,
                                  silences: editor.silences[piece.file] ?? [], selected: editor.selected == piece.id,
+                                 selection: editor.selection?.piece == piece.id ? editor.selection : nil,
                                  transcribing: editor.transcribing.contains(piece.id)).id(piece.id)
+                            .modifier(DropBefore(editor: editor, id: piece.id))
                         Divider()
                     }
+                    Text("Drag pieces to reorder them, or drop audio files here.").font(.callout).foregroundStyle(.tertiary)
+                        .frame(maxWidth: .infinity).padding(.top, 14).padding(.bottom, 60).contentShape(Rectangle())
+                        .modifier(DropBefore(editor: editor, id: nil))
                 }
             }
             .background(Color(nsColor: .textBackgroundColor))
-            .onChange(of: editor.selected) { _, id in if let id { withAnimation { proxy.scrollTo(id, anchor: .center) } } }
+            .onChange(of: editor.reveal) { _, r in if let r { withAnimation { proxy.scrollTo(r.piece, anchor: .center) } } }
         }
     }
 }
@@ -141,13 +159,16 @@ struct ScriptView: View {
 struct PieceRow: View {
     let editor: Editor, transport: Transport
     let piece: Piece, number: Int, start: Double?, color: Color, speakers: [String]
-    let silences: [ClosedRange<Double>], selected: Bool, transcribing: Bool
+    let silences: [ClosedRange<Double>], selected: Bool, selection: WordSelection?, transcribing: Bool
     @State private var naming: Naming?
     @State private var name = ""
     enum Naming { case piece, everywhere }
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "line.3.horizontal").foregroundStyle(.tertiary).padding(.vertical, 3).contentShape(Rectangle())
+                .help("Drag to move this piece").accessibilityHidden(true)
+                .onDrag { NSItemProvider(object: "ondario:\(piece.id.uuidString)" as NSString) }
             Toggle("Include piece \(number)", isOn: Binding(get: { piece.included }, set: { _ in editor.toggle(piece.id) })).labelsHidden()
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 8) {
@@ -164,11 +185,30 @@ struct PieceRow: View {
                         .help("Show the original in the Finder: \(piece.file)")
                     Spacer()
                     if transcribing { ProgressView().controlSize(.small) }
-                    Text("\(start.map { clock($0) } ?? "left out") · \(clock(piece.duration))").monospacedDigit().foregroundStyle(.secondary).font(.callout)
-                    Button { editor.seek(piece: piece.id, offset: 0); editor.play() } label: { Label("Play from Here", systemImage: "play.circle") }
+                    Text("\(start.map { clock($0) } ?? "left out") · \(clock(piece.length))").monospacedDigit().foregroundStyle(.secondary).font(.callout)
+                    Button { editor.seek(piece: piece.id, offset: piece.window.start, reveal: false); editor.play() } label: { Label("Play from Here", systemImage: "play.circle") }
                         .labelStyle(.iconOnly).buttonStyle(.borderless).disabled(start == nil).help("Play from here")
+                    Menu {
+                        Button("Move Earlier") { editor.selected = piece.id; editor.shift(-1) }.disabled(number == 1)
+                        Button("Move Later") { editor.selected = piece.id; editor.shift(1) }
+                        Button("Add Audio Before…") { editor.chooseAudio(before: piece.id) }
+                        Divider()
+                        if piece.from != nil || piece.to != nil { Button("Use the Whole Recording") { editor.edit(piece.id) { $0.from = nil; $0.to = nil } } }
+                        Button("Undo All Cuts in This Piece") { editor.edit(piece.id) { $0.cuts = [] } }.disabled(piece.cuts.isEmpty)
+                        Button("Remove from Episode") { editor.remove(piece.id) }
+                    } label: { Label("More", systemImage: "ellipsis.circle") }
+                        .labelStyle(.iconOnly).menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
                 }
-                PieceText(editor: editor, transport: transport, piece: piece, start: start, silences: silences)
+                if piece.transcript == nil, silences.isEmpty { Text("No transcript yet.").foregroundStyle(.tertiary) }
+                else {
+                    PieceWords(editor: editor, transport: transport, piece: piece, start: start, silences: silences, selection: selection)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                if let t = piece.transcript, t.words.isEmpty {
+                    Text(t.segments.isEmpty ? "This text has no times. Press Transcribe in the toolbar to cut by deleting words."
+                                            : "This text has a time for each sentence. Press Transcribe in the toolbar to delete single words.")
+                        .font(.caption).foregroundStyle(.tertiary)
+                }
             }
             .opacity(piece.included ? 1 : 0.45)
         }
@@ -182,59 +222,75 @@ struct PieceRow: View {
     }
 }
 
-/// The words of a piece. A click plays from there; long pauses show how long they last.
-struct PieceText: View {
-    let editor: Editor, transport: Transport
-    let piece: Piece, start: Double?, silences: [ClosedRange<Double>]
-    @State private var current: Int?
-
-    /// Sentences if there are times; otherwise the whole text as one.
-    private var parts: [Timed] {
-        guard let t = piece.transcript else { return [] }
-        return t.segments.isEmpty ? [Timed(text: t.text, start: 0, end: 0)] : t.segments
+/// Takes a dragged piece or audio files, and puts them before a piece. Without one, at the end.
+struct DropBefore: ViewModifier {
+    let editor: Editor, id: UUID?
+    @State private var over = false
+    func body(content: Content) -> some View {
+        content
+            .overlay(alignment: .top) { if over { Rectangle().fill(Color.accentColor).frame(height: 3) } }
+            .onDrop(of: [.fileURL, .utf8PlainText], isTargeted: $over) { items in
+                let files = items.filter { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }
+                if !files.isEmpty {
+                    Task { @MainActor in
+                        var urls: [URL] = []
+                        for f in files {
+                            if let u = await withCheckedContinuation({ (c: CheckedContinuation<URL?, Never>) in _ = f.loadObject(ofClass: URL.self) { u, _ in c.resume(returning: u) } }) { urls.append(u) }
+                        }
+                        if let d = urls.first, d.hasDirectoryPath { editor.importFolder(d) } else { editor.insert(urls, before: id) }
+                    }
+                    return true
+                }
+                guard let t = items.first(where: { $0.canLoadObject(ofClass: NSString.self) }) else { return false }
+                _ = t.loadObject(ofClass: NSString.self) { s, _ in
+                    guard let s = s as? String, s.hasPrefix("ondario:"), let moved = UUID(uuidString: String(s.dropFirst(8))) else { return }
+                    Task { @MainActor in editor.move(moved, before: id) }
+                }
+                return true
+            }
     }
+}
 
-    private func attributed(_ parts: [Timed], timed: Bool) -> AttributedString {
-        var out = AttributedString()
-        var pauses = silences[...]
-        func pause(_ r: ClosedRange<Double>) {
-            var a = AttributedString(String(format: "[%.1f s] ", r.upperBound - r.lowerBound))
-            a.foregroundColor = .orange; a.font = .callout.monospacedDigit()
-            a.link = URL(string: "at:\(r.lowerBound)")
-            out += a
-        }
-        for (i, s) in parts.enumerated() {
-            if timed { while let p = pauses.first, (p.lowerBound + p.upperBound) / 2 <= (s.start + s.end) / 2 { pause(p); pauses.removeFirst() } }
-            var a = AttributedString(s.text + " ")
-            a.foregroundColor = .primary
-            if timed { a.link = URL(string: "at:\(s.start)") }
-            if i == current { a.backgroundColor = .yellow.opacity(0.35) }
-            out += a
-        }
-        if !timed, !pauses.isEmpty { var a = AttributedString("\nPauses: "); a.foregroundColor = .secondary; out += a }
-        pauses.forEach(pause)
-        return out
-    }
-
+/// What can be done with the selected words or pause.
+struct SelectionBar: View {
+    @ObservedObject var editor: Editor
     var body: some View {
-        let parts = parts, timed = !(piece.transcript?.segments.isEmpty ?? true)
-        Group {
-            if parts.isEmpty, silences.isEmpty { Text("No transcript yet.").foregroundStyle(.tertiary) }
-            else { Text(attributed(parts, timed: timed)).lineSpacing(3).textSelection(.enabled) }
+        if let s = editor.selection, let p = editor.piece(s.piece) {
+            HStack(spacing: 10) {
+                Text(label(s, p)).monospacedDigit().foregroundStyle(.secondary)
+                if editor.canDelete { Button(s.pause == nil ? "Delete" : String(format: "Shorten to %.1f s", editor.pauseTarget)) { editor.deleteSelection() } }
+                if editor.canRestore {
+                    Button("Restore") { editor.restoreSelection() }
+                    Divider().frame(height: 16)
+                    Button("Hear Original") { editor.hear(original: true) }.help("The recording as it was, a second and a half around the cut")
+                    Button("Hear Edited") { editor.hear(original: false) }.help("The same place in the episode")
+                } else if s.pause == nil { Button("Keep Only These Words") { editor.keepOnlySelection() }.help("Leave the rest of this recording out") }
+            }
+            .padding(.horizontal, 14).padding(.vertical, 8).background(Color(nsColor: .windowBackgroundColor), in: Capsule())
+            .overlay(Capsule().strokeBorder(.separator)).shadow(color: .black.opacity(0.12), radius: 6, y: 2).padding(10)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .environment(\.openURL, OpenURLAction { u in
-            if u.scheme == "at", let t = Double(u.absoluteString.dropFirst(3)) { editor.seek(piece: piece.id, offset: t) }
-            return .handled
-        })
-        .onReceive(transport.$time) { update(at: $0, start) }
-        .onChange(of: start) { _, new in update(at: transport.time, new) }  // a piece before this one went in or out
     }
+    private func label(_ s: WordSelection, _ p: Piece) -> String {
+        if let r = s.pause { return String(format: "Pause of %.1f s", r.upperBound - r.lowerBound) }
+        let n = s.tokens.count, whole = p.transcript?.words.isEmpty ?? true
+        return "\(n) \(whole ? "sentence" : "word")\(n == 1 ? "" : "s")"
+    }
+}
 
-    private func update(at t: Double, _ start: Double?) {
-        var now: Int?
-        if let start, let s = piece.transcript?.segments, t >= start, t < start + piece.duration { now = s.lastIndex { $0.start <= t - start + 0.02 } }
-        if now != current { current = now }
+struct PausesView: View {
+    @ObservedObject var editor: Editor
+    var body: some View {
+        let todo = editor.pausesToShorten
+        VStack(alignment: .leading, spacing: 12) {
+            Stepper(value: $editor.pauseMinimum, in: 0.4...5, step: 0.1) { Text(String(format: "Pauses longer than %.1f s", editor.pauseMinimum)).monospacedDigit() }
+            Stepper(value: $editor.pauseTarget, in: 0.1...2, step: 0.1) { Text(String(format: "become %.1f s", editor.pauseTarget)).monospacedDigit() }
+            Text(todo.count == 0 ? "There is nothing to shorten." : String(format: "%d pauses. The episode loses %.0f s.", todo.count, todo.seconds)).foregroundStyle(.secondary)
+            HStack {
+                Button("Restore All") { editor.restorePauses() }.disabled(editor.shortened == 0)
+                Spacer()
+                Button("Shorten All") { editor.shortenPauses() }.buttonStyle(.borderedProminent).disabled(todo.count == 0)
+            }
+        }.padding(16).frame(width: 290)
     }
 }
 
@@ -258,7 +314,7 @@ struct SettingsView: View {
                 }
                 if failed { Text("The Keychain did not accept the key.").foregroundStyle(.red) }
             } header: { Text("Transcription") } footer: {
-                Text("Optional. It is only used when you press Transcribe, and OpenAI charges your account. The key stays in the macOS Keychain.").foregroundStyle(.secondary)
+                Text("Optional. Without a key, macOS 26 transcribes on this Mac. With one, Transcribe sends the audio to OpenAI, which charges your account and writes better text. The key stays in the macOS Keychain.").foregroundStyle(.secondary)
             }
             Section { Picker("Spoken language", selection: $language) { ForEach(languages, id: \.0) { Text($0.1).tag($0.0) } } }
         }

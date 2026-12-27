@@ -45,6 +45,8 @@ final class TimelineView: NSView {
     private func clampOffset() { offset = min(max(0, offset), max(0, total - width / pps)) }
 
     func show(time t: Double, playing: Bool) {
+        // A jump made from the text: the timeline goes to that place too.
+        if !playing, t != time, scale != nil, x(t) > bounds.width || x(t) < header { offset = t - 0.3 * width / pps; clampOffset(); needsDisplay = true }
         time = t
         if playing, scale != nil, x(t) > bounds.width - 30 || x(t) < header { offset = t - 0.05 * width / pps; clampOffset(); needsDisplay = true }
         placePlayhead()
@@ -95,7 +97,9 @@ final class TimelineView: NSView {
         guard p.x >= header else { return }
         let t = offset + Double(p.x - header) / pps
         editor?.seek(t)
-        if first, p.y > ruler { editor?.selected = editor?.place(at: t).flatMap { t <= $0.end ? $0.id : nil } }
+        if first, p.y > ruler { 
+            if let id = editor?.place(at: t).flatMap({ t <= $0.end ? $0.id : nil }) { editor?.show(id) } else { editor?.selected = nil }
+        }
     }
 
     // MARK: Drawing
@@ -129,7 +133,7 @@ final class TimelineView: NSView {
         drawRuler()
         for pl in p.placed where x(pl.end) >= header && x(pl.start) <= bounds.width {
             let i = speakers.firstIndex(of: pl.piece.speaker) ?? 0
-            let r = NSRect(x: x(pl.start), y: ruler + CGFloat(i) * lane + 4, width: max(2, CGFloat(pl.piece.duration * pps)), height: lane - 8)
+            let r = NSRect(x: x(pl.start), y: ruler + CGFloat(i) * lane + 4, width: max(2, CGFloat((pl.end - pl.start) * pps)), height: lane - 8)
             draw(pl, in: r, color: Palette.color(pl.piece.speaker, in: p), ctx)
         }
         ctx.restoreGState()
@@ -148,27 +152,39 @@ final class TimelineView: NSView {
             color.withAlphaComponent(0.9).setFill()
             var bars: [CGRect] = []; bars.reserveCapacity(Int(to - from) / 2 + 2)
             // Bars sit on a grid of the piece, not of the screen, so they don't shimmer while scrolling.
+            let kept = pl.piece.kept
+            var run = 0, before = 0.0  // seconds of the piece already drawn in earlier runs
             var bx = r.minX + floor((from - r.minX) / 2) * 2
             while bx < to {
                 let a = Double(bx - r.minX) / pps
-                let h = max(1, CGFloat(min(1, wave.peak(from: a, to: a + 2 / pps) * gain)) * body.height)
+                while run + 1 < kept.count, a >= before + kept[run].length { before += kept[run].length; run += 1 }
+                let s = kept[run].start + a - before
+                let h = max(1, CGFloat(min(1, wave.peak(from: s, to: min(kept[run].end, s + 2 / pps)) * gain)) * body.height)
                 bars.append(CGRect(x: bx, y: body.midY - h / 2, width: 1.4, height: h)); bx += 2
             }
             ctx.fill(bars)
+            // A thin line where something was taken out.
+            if kept.count > 1 {
+                NSColor.labelColor.withAlphaComponent(0.35).setFill()
+                var t = 0.0
+                for k in kept.dropLast() { t += k.length; NSRect(x: r.minX + CGFloat(t * pps) - 0.5, y: body.minY, width: 1, height: body.height).fill(using: .sourceOver) }
+            }
         }
         if r.width > 34 {
             let label = "\(pl.piece.kind.isEmpty ? "" : pl.piece.kind.capitalized + " · ")\(pl.piece.fileName)"
             (label as NSString).draw(with: NSRect(x: max(r.minX, header) + 5, y: r.minY + 2, width: r.maxX - max(r.minX, header) - 8, height: 13),
                                      options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: Self.title)
         }
-        if textH > 0, r.width > 44, let t = pl.piece.transcript {
-            let y = r.maxY - textH
+        if textH > 0, r.width > 44, pl.piece.transcript != nil {
+            let y = r.maxY - textH, lines = Self.lines(of: pl.piece)
             // Each sentence under its own sound when there is room; otherwise the whole text together.
-            if t.segments.isEmpty || r.width / CGFloat(t.segments.count) < 110 {
-                let left = max(r.minX, header)
-                write(t.text, NSRect(x: left + 5, y: y, width: r.maxX - left - 10, height: textH - 2))
+            if lines.count < 2 || r.width / CGFloat(lines.count) < 110 {
+                let left = max(r.minX, header), room = NSRect(x: left + 5, y: y, width: r.maxX - left - 10, height: textH - 2)
+                var text = ""
+                for l in lines where text.count < Self.fits(room) { text += (text.isEmpty ? "" : " ") + l.text }
+                write(text, room)
             } else {
-                for s in t.segments {
+                for s in lines {
                     let a = r.minX + CGFloat(s.start * pps), b = r.minX + CGFloat(max(s.end, s.start + 0.3) * pps)
                     if b < header || a > bounds.width || b - a < 40 { continue }
                     write(s.text, NSRect(x: a + 4, y: y, width: max(10, b - a - 6), height: textH - 2))
@@ -178,10 +194,29 @@ final class TimelineView: NSView {
         ctx.restoreGState()
         if selected == pl.id { NSColor.controlAccentColor.setStroke(); path.lineWidth = 2; path.stroke() }
     }
+    private static func fits(_ r: NSRect) -> Int { Int(r.width * r.height / 60) + 20 }
     private func write(_ s: String, _ r: NSRect) {
         // Laying out a ten minute answer to show three lines would be slow.
-        (String(s.prefix(Int(r.width * r.height / 60) + 20)) as NSString)
+        (String(s.prefix(Self.fits(r))) as NSString)
             .draw(with: r, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: Self.words)
+    }
+
+    /// The sentences that are left after the cuts, with their time inside the piece. Kept until the piece changes.
+    private static var known: [UUID: (Piece, [Timed])] = [:]
+    private static func lines(of p: Piece) -> [Timed] {
+        if let k = known[p.id], k.0 == p { return k.1 }
+        let tokens = Tokens.of(p), segments = p.transcript?.segments ?? []
+        var out: [Timed] = [], last = -1, s = 0
+        for i in p.visible(tokens) where !p.isDeleted(tokens[i]) {
+            let t = tokens[i]
+            while s + 1 < segments.count, segments[s + 1].start <= t.middle { s += 1 }
+            if s != last || out.isEmpty { out.append(Timed(text: t.text, start: p.heard(at: t.start), end: p.heard(at: t.end))); last = s }
+            else { out[out.count - 1].text += " " + t.text; out[out.count - 1].end = p.heard(at: t.end) }
+        }
+        if tokens.isEmpty, let t = p.transcript?.text { out = [Timed(text: t, start: 0, end: p.length)] }
+        if known.count > 500 { known = [:] }
+        known[p.id] = (p, out)
+        return out
     }
 
     private func drawRuler() {
@@ -201,7 +236,7 @@ final class TimelineView: NSView {
         ("Overview" as NSString).draw(at: NSPoint(x: 24, y: y + 7), withAttributes: Self.small)
         for pl in p.placed {
             Palette.color(pl.piece.speaker, in: p).withAlphaComponent(0.6).setFill()
-            NSBezierPath(roundedRect: NSRect(x: header + CGFloat(pl.start * fit), y: y + 8, width: max(1.5, CGFloat(pl.piece.duration * fit) - 1), height: 10), xRadius: 2, yRadius: 2).fill()
+            NSBezierPath(roundedRect: NSRect(x: header + CGFloat(pl.start * fit), y: y + 8, width: max(1.5, CGFloat((pl.end - pl.start) * fit) - 1), height: 10), xRadius: 2, yRadius: 2).fill()
         }
         guard scale != nil else { return }
         let r = NSRect(x: header + CGFloat(offset * fit), y: y + 4, width: max(6, CGFloat(width / pps * fit)), height: 18)
