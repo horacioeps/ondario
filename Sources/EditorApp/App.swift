@@ -33,7 +33,13 @@ import SwiftUI
                 Divider()
                 Button("Larger Text") { editor.zoomText(1) }.keyboardShortcut("+")
                 Button("Smaller Text") { editor.zoomText(-1) }.keyboardShortcut("-")
+                Button("Normal Text Size") { editor.zoomText(0) }.keyboardShortcut("0")
                 Divider()
+            }
+            CommandGroup(replacing: .help) {
+                Button("\(AppInfo.name) Manual") { editor.tab = .manual }.keyboardShortcut("?")
+                Button("Keyboard Shortcuts") { editor.manualSearch = ""; editor.manualAt = "keyboard-shortcuts"; editor.tab = .manual }
+                Button("What’s New") { editor.tab = .news }
             }
             CommandGroup(replacing: .undoRedo) {
                 Button("Undo") { if editor.tab == .record { editor.recorder.undo() } else { editor.undo() } }.keyboardShortcut("z").disabled(editor.tab != .record && !editor.canUndo)

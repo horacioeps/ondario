@@ -271,19 +271,25 @@ struct RecordView: View {
     @ObservedObject var editor: Editor
     @ObservedObject var model: RecordModel
     @State private var sure = false
+    @Environment(\.textScale) private var scale
 
+    /// With large text or a low window it scrolls instead of pushing the tabs out.
     var body: some View {
+        GeometryReader { g in ScrollView { page.frame(height: max(g.size.height, 380 + 190 * scale)) }.scrollBounceBehavior(.basedOnSize) }
+            .background(Color(nsColor: .textBackgroundColor))
+    }
+    private var page: some View {
         VStack(spacing: 18) {
             HStack {
-                TextField("Name", text: $model.name, prompt: Text("New recording")).textFieldStyle(.plain).font(.title2.bold()).frame(maxWidth: 420)
+                TextField("Name", text: $model.name, prompt: Text("New recording")).textFieldStyle(.plain).sized(17, .bold).frame(maxWidth: 420)
                 Spacer()
                 Image(systemName: "mic").foregroundStyle(.secondary)
                 Text(model.microphoneName).foregroundStyle(.secondary).lineLimit(1)
                 LevelBar(level: model.level)
             }
             VStack(spacing: 2) {
-                Text(String(format: "%@.%d", clock(model.now), Int(model.now * 10) % 10)).font(.system(size: 58, weight: .light)).monospacedDigit()
-                Text(status).foregroundStyle(model.state == .recording ? .red : .secondary).font(.title3)
+                Text(String(format: "%@.%d", clock(model.now), Int(model.now * 10) % 10)).sized(58, .light).monospacedDigit()
+                Text(status).foregroundStyle(model.state == .recording ? .red : .secondary).sized(15)
             }.padding(.top, 8)
             RecordingWave(model: model).frame(maxHeight: 220).frame(minHeight: 110)
             HStack(spacing: 34) {
@@ -328,7 +334,7 @@ struct RecordView: View {
     }
     private func side(_ title: String, _ icon: String, _ key: String, _ act: @escaping () -> Void) -> some View {
         Button(action: act) {
-            VStack(spacing: 5) { Image(systemName: icon).font(.title2).frame(height: 24); Text(title).font(.callout); Text(key).font(.caption).foregroundStyle(.tertiary) }.frame(width: 130).contentShape(Rectangle())
+            VStack(spacing: 5) { Image(systemName: icon).sized(17).frame(minHeight: 24); Text(title).sized(12); Text(key).sized(10).foregroundStyle(.tertiary) }.frame(minWidth: 130).contentShape(Rectangle())
         }.buttonStyle(.plain)
     }
 }

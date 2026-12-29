@@ -20,6 +20,8 @@
 - **One track per speaker,** with the waveform and the original file of every piece. Untick a piece and the episode closes the gap.
 - **The same volume for every recording,** −16 LUFS unless you choose another, while editing and in the exported file.
 - **Export to WAV,** 48 kHz, 24 or 16 bits.
+- **Text as large as you need,** from 80 % to 200 % in the whole app, with two buttons always in sight.
+- **A manual inside,** with contents and search. It is also [here](MANUAL.md).
 - **Settings at hand,** in their own tab: pauses, cuts, volume, speed, text size, appearance and more.
 - **Your recordings are never changed,** copied or moved. A project only stores where they are and what is cut.
 - **Saves by itself,** also where you left off. Undo goes back 100 steps.
@@ -80,8 +82,9 @@ episode_R01_03_nora_answer.m4a
 | ⌘N | New recording |
 | Space | Play or pause; in Record, record or pause |
 | ← | In Record, go back a phrase and record again |
-| ⌘1 … ⌘5 | Tabs |
-| ⌘+ ⌘− | Text size |
+| ⌘1 … ⌘6 | Tabs |
+| ⌘+ ⌘− ⌘0 | Larger, smaller or normal text |
+| ⌘? | Manual |
 | ← → | 5 seconds back or forward, or what you choose in Settings |
 | ⌘← ⌘→ | Previous or next piece |
 | ⌫ | Delete the selected words, or shorten the selected pause |

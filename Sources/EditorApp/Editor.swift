@@ -28,6 +28,9 @@ import UniformTypeIdentifiers
     struct Reveal: Equatable { var piece: UUID; var n: Int }
     @Published private(set) var reveal: Reveal?
     @Published var tab = Tab.edit
+    /// Where the manual is open, and what is searched in it.
+    @Published var manualAt: String?
+    @Published var manualSearch = ""
     @Published var prefs = Preferences.load() { didSet { if prefs != oldValue { preferencesChanged(from: oldValue) } } }
     /// Pauses at least this long are shown and shortened, in seconds.
     var pauseMinimum: Double { get { prefs.pauseMinimum } set { prefs.pauseMinimum = newValue } }
@@ -90,9 +93,10 @@ import UniformTypeIdentifiers
     var sound: Sound {
         Sound(gains: prefs.levels ? loudness.mapValues { Loudness.gain(from: $0, to: prefs.loudness) } : [:], fade: prefs.fade / 1000)
     }
-    /// The text of the tab that is in view.
+    /// All the text of the app, a tenth at a time; 0 goes back to the normal size.
     func zoomText(_ n: Double) {
-        if tab == .document { prefs.documentSize = min(32, max(12, prefs.documentSize + n)) } else { prefs.textSize = min(24, max(11, prefs.textSize + n)) }
+        let r = Preferences.scales
+        prefs.scale = n == 0 ? 1 : min(r.upperBound, max(r.lowerBound, ((prefs.scale + n / 10) * 10).rounded() / 10))
     }
 
     /// What is heard, speaker by speaker.

@@ -12,21 +12,21 @@ struct MainView: View {
     var body: some View {
         NavigationSplitView {
             List(selection: Binding(get: { editor.file }, set: { if let u = $0 { editor.open(u) } })) {
-                Section("Episodes") {
+                Section {
                     ForEach(editor.entries) { e in
-                        Label(e.name, systemImage: "waveform").lineLimit(1).help(e.name).tag(e.url)
+                        Label(e.name, systemImage: "waveform").font(.system(size: 13 * editor.prefs.scale)).padding(.vertical, 6 * (editor.prefs.scale - 1)).lineLimit(1).help(e.name).tag(e.url)
                             .contextMenu {
                                 Button("Show Project File in Finder") { NSWorkspace.shared.activateFileViewerSelecting([e.url]) }
                                 Button("Move Project to Trash") { editor.trash(e) }
                             }
                     }
-                }
+                } header: { Text("Episodes").sized(11, .semibold) }
             }
             .navigationSplitViewColumnWidth(min: 160, ideal: 200, max: 320)
             .safeAreaInset(edge: .bottom) {
                 VStack(spacing: 8) {
                     Button { editor.newRecording() } label: { Label { Text("Record") } icon: { Image(systemName: "record.circle").foregroundStyle(.red) }.frame(maxWidth: .infinity) }.help("Record with the microphone (⌘N)")
-                    Button { editor.chooseFolder() } label: { Label("Import Folder…", systemImage: "folder.badge.plus").frame(maxWidth: .infinity) }
+                    Button { editor.chooseFolder() } label: { Label("Import Folder…", systemImage: "folder.badge.plus").lineLimit(1).minimumScaleFactor(0.6).frame(maxWidth: .infinity) }
                 }.controlSize(.large).padding(10)
             }
         } detail: {
@@ -41,6 +41,7 @@ struct MainView: View {
                     case .document:
                         if let p = editor.project { DocumentView(editor: editor, project: p).overlay(alignment: .bottom) { SelectionBar(editor: editor) } } else { empty }
                     case .settings: SettingsView(editor: editor).background(Color(nsColor: .windowBackgroundColor))
+                    case .manual: ManualView(editor: editor)
                     case .news: NewsView()
                     }
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -91,6 +92,7 @@ struct MainView: View {
             Button("OK") {}
         } message: { Text(editor.message ?? "") }
         .sheet(isPresented: Binding(get: { !editor.choices.isEmpty }, set: { if !$0 { editor.choices = [] } })) { ChoiceView(editor: editor) }
+        .textScale(editor.prefs.scale)
         .task { await Tour.run(editor, handle) }
         .dropDestination(for: URL.self) { urls, _ in
             guard let u = urls.first, u.hasDirectoryPath else { return false }
@@ -134,7 +136,7 @@ struct ChoiceView: View {
     @ObservedObject var editor: Editor
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Several folders have audio").font(.headline)
+            Text("Several folders have audio").sized(13, .bold)
             Text("Choose the one with the pieces of the episode.").foregroundStyle(.secondary)
             List(editor.choices, id: \.self) { u in
                 Button { editor.load(u) } label: {
@@ -169,7 +171,7 @@ struct ScriptView: View {
                             .modifier(DropBefore(editor: editor, id: piece.id))
                         Divider()
                     }
-                    Text("Drag pieces to reorder them, or drop audio files here.").font(.callout).foregroundStyle(.tertiary)
+                    Text("Drag pieces to reorder them, or drop audio files here.").sized(12).foregroundStyle(.tertiary)
                         .frame(maxWidth: .infinity).padding(.top, 14).padding(.bottom, 60).contentShape(Rectangle())
                         .modifier(DropBefore(editor: editor, id: nil))
                 }
@@ -184,6 +186,7 @@ struct PieceRow: View {
     let editor: Editor, transport: Transport
     let piece: Piece, number: Int, start: Double?, color: Color, speakers: [String]
     let silences: [ClosedRange<Double>], selected: Bool, selection: WordSelection?, transcribing: Bool
+    @Environment(\.textScale) private var scale
     @State private var naming: Naming?
     @State private var name = ""
     enum Naming { case piece, everywhere }
@@ -201,15 +204,15 @@ struct PieceRow: View {
                         Divider()
                         Button("New Speaker…") { name = ""; naming = .piece }
                         Button("Rename “\(piece.speaker)” Everywhere…") { name = piece.speaker; naming = .everywhere }
-                    } label: { Text(piece.speaker).font(.headline).foregroundStyle(color) }
-                        .menuStyle(.borderlessButton).fixedSize()
+                    } label: { Text(piece.speaker).sized(13, .bold).foregroundStyle(color) }
+                        .menuStyle(.button).buttonStyle(.plain).fixedSize()
                     if !piece.kind.isEmpty { Text(piece.kind.capitalized).foregroundStyle(.secondary) }
                     Button { NSWorkspace.shared.activateFileViewerSelecting([piece.url]) } label: { Label(piece.fileName, systemImage: "doc") }
-                        .buttonStyle(.plain).foregroundStyle(.secondary).font(.callout).lineLimit(1).truncationMode(.middle)
+                        .buttonStyle(.plain).foregroundStyle(.secondary).sized(12).lineLimit(1).truncationMode(.middle)
                         .help("Show the original in the Finder: \(piece.file)")
                     Spacer()
                     if transcribing { ProgressView().controlSize(.small) }
-                    Text("\(start.map { clock($0) } ?? "left out") · \(clock(piece.length))").monospacedDigit().foregroundStyle(.secondary).font(.callout)
+                    Text("\(start.map { clock($0) } ?? "left out") · \(clock(piece.length))").monospacedDigit().foregroundStyle(.secondary).sized(12)
                     Button { editor.seek(piece: piece.id, offset: piece.window.start, reveal: false); editor.play() } label: { Label("Play from Here", systemImage: "play.circle") }
                         .labelStyle(.iconOnly).buttonStyle(.borderless).disabled(start == nil).help("Play from here")
                     Menu {
@@ -221,17 +224,17 @@ struct PieceRow: View {
                         Button("Undo All Cuts in This Piece") { editor.edit(piece.id) { $0.cuts = [] } }.disabled(piece.cuts.isEmpty)
                         Button("Remove from Episode") { editor.remove(piece.id) }
                     } label: { Label("More", systemImage: "ellipsis.circle") }
-                        .labelStyle(.iconOnly).menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                        .labelStyle(.iconOnly).menuStyle(.button).buttonStyle(.plain).foregroundStyle(.secondary).menuIndicator(.hidden).fixedSize()
                 }
                 if piece.transcript == nil, silences.isEmpty { Text("No transcript yet.").foregroundStyle(.tertiary) }
                 else {
-                    PieceWords(editor: editor, transport: transport, piece: piece, start: start, silences: silences, selection: selection, style: .init(size: editor.prefs.textSize))
+                    PieceWords(editor: editor, transport: transport, piece: piece, start: start, silences: silences, selection: selection, style: .init(size: editor.prefs.textSize * scale))
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 if let t = piece.transcript, t.words.isEmpty {
                     Text(t.segments.isEmpty ? "This text has no times. Press Transcribe in the toolbar to cut by deleting words."
                                             : "This text has a time for each sentence. Press Transcribe in the toolbar to delete single words.")
-                        .font(.caption).foregroundStyle(.tertiary)
+                        .sized(10).foregroundStyle(.tertiary)
                 }
             }
             .opacity(piece.included ? 1 : 0.45)
@@ -302,6 +305,7 @@ struct SelectionBar: View {
 }
 
 struct PausesView: View {
+    @Environment(\.textScale) private var scale
     @ObservedObject var editor: Editor
     var body: some View {
         let todo = editor.pausesToShorten
@@ -314,6 +318,6 @@ struct PausesView: View {
                 Spacer()
                 Button("Shorten All") { editor.shortenPauses() }.buttonStyle(.borderedProminent).disabled(todo.count == 0)
             }
-        }.padding(16).frame(width: 290)
+        }.padding(16).frame(width: 290 * scale)
     }
 }

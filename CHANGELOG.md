@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.2 · 29 December 2026
+
+- **Text size for the whole app:** the two A buttons at the top right, or ⌘+ and ⌘−, from 80 % to 200 %. ⌘0 goes back to normal.
+- **Manual,** in its own tab (⌘?), with contents and search.
+- **Help menu** with the manual, the keyboard shortcuts and what is new.
+- With large text or a narrow window, the tabs show only their icons.
+
 ## 0.2.1 · 27 December 2026
 
 - **Record** your voice (⌘N). One press of ← goes back a phrase, plays what comes before and records again. Then it becomes an episode, or part of the open one.

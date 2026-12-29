@@ -22,7 +22,11 @@ final class TimelineView: NSView {
     private let playhead = CALayer()
     private var time = 0.0
 
-    let header: CGFloat = 104, ruler: CGFloat = 22, overview: CGFloat = 26
+    /// The size of its text.
+    var text: CGFloat = 1 { didSet { if text != oldValue { needsLayout = true; needsDisplay = true } } }
+    private var header: CGFloat { (104 * text).rounded() }
+    private var ruler: CGFloat { (22 * text).rounded() }
+    private var overview: CGFloat { max(26, (19 * text).rounded()) }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -104,12 +108,12 @@ final class TimelineView: NSView {
 
     // MARK: Drawing
 
-    private static let small: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 10), .foregroundColor: NSColor.secondaryLabelColor]
-    private static let title: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 10.5, weight: .semibold), .foregroundColor: NSColor.labelColor]
-    private static let words: [NSAttributedString.Key: Any] = {
+    private var small: [NSAttributedString.Key: Any] { [.font: NSFont.systemFont(ofSize: 10 * text), .foregroundColor: NSColor.secondaryLabelColor] }
+    private var title: [NSAttributedString.Key: Any] { [.font: NSFont.systemFont(ofSize: 10.5 * text, weight: .semibold), .foregroundColor: NSColor.labelColor] }
+    private var words: [NSAttributedString.Key: Any] {
         let s = NSMutableParagraphStyle(); s.lineBreakMode = .byWordWrapping
-        return [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: NSColor.labelColor, .paragraphStyle: s]
-    }()
+        return [.font: NSFont.systemFont(ofSize: 11 * text), .foregroundColor: NSColor.labelColor, .paragraphStyle: s]
+    }
 
     override func draw(_ dirty: NSRect) {
         NSColor.textBackgroundColor.setFill(); bounds.fill()
@@ -124,8 +128,8 @@ final class TimelineView: NSView {
             NSColor.separatorColor.setFill(); NSRect(x: 0, y: y, width: bounds.width, height: 0.5).fill()
             Palette.color(s, in: p).setFill()
             NSBezierPath(ovalIn: NSRect(x: 10, y: y + lane / 2 - 4, width: 8, height: 8)).fill()
-            (s as NSString).draw(with: NSRect(x: 24, y: y + lane / 2 - 7, width: header - 30, height: 16),
-                                 options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: Self.title)
+            (s as NSString).draw(with: NSRect(x: 24, y: y + lane / 2 - 7 * text, width: header - 30, height: 16 * text),
+                                 options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: title)
         }
 
         ctx.saveGState()
@@ -145,8 +149,8 @@ final class TimelineView: NSView {
         color.withAlphaComponent(0.16).setFill(); path.fill()
         ctx.saveGState(); path.addClip()
         let wave = waveforms[pl.piece.file]
-        let textH: CGFloat = r.height > 90 ? min(48, r.height * 0.4) : 0
-        let body = NSRect(x: r.minX, y: r.minY + 16, width: r.width, height: max(8, r.height - 16 - textH - 2))
+        let textH: CGFloat = r.height > 90 ? min(48 * text, r.height * 0.4) : 0
+        let body = NSRect(x: r.minX, y: r.minY + 16 * text, width: r.width, height: max(8, r.height - 16 * text - textH - 2))
         let from = max(r.minX, header), to = min(r.maxX, bounds.width)
         if let wave, to > from {
             color.withAlphaComponent(0.9).setFill()
@@ -170,19 +174,19 @@ final class TimelineView: NSView {
                 for k in kept.dropLast() { t += k.length; NSRect(x: r.minX + CGFloat(t * pps) - 0.5, y: body.minY, width: 1, height: body.height).fill(using: .sourceOver) }
             }
         }
-        if r.width > 34 {
+        if r.width > 34 * text {
             let label = "\(pl.piece.kind.isEmpty ? "" : pl.piece.kind.capitalized + " · ")\(pl.piece.fileName)"
-            (label as NSString).draw(with: NSRect(x: max(r.minX, header) + 5, y: r.minY + 2, width: r.maxX - max(r.minX, header) - 8, height: 13),
-                                     options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: Self.title)
+            (label as NSString).draw(with: NSRect(x: max(r.minX, header) + 5, y: r.minY + 2, width: r.maxX - max(r.minX, header) - 8, height: 13 * text),
+                                     options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: title)
         }
         if textH > 0, r.width > 44, pl.piece.transcript != nil {
             let y = r.maxY - textH, lines = Self.lines(of: pl.piece)
             // Each sentence under its own sound when there is room; otherwise the whole text together.
-            if lines.count < 2 || r.width / CGFloat(lines.count) < 110 {
+            if lines.count < 2 || r.width / CGFloat(lines.count) < 110 * text {
                 let left = max(r.minX, header), room = NSRect(x: left + 5, y: y, width: r.maxX - left - 10, height: textH - 2)
-                var text = ""
-                for l in lines where text.count < Self.fits(room) { text += (text.isEmpty ? "" : " ") + l.text }
-                write(text, room)
+                var all = ""
+                for l in lines where all.count < fits(room) { all += (all.isEmpty ? "" : " ") + l.text }
+                write(all, room)
             } else {
                 for s in lines {
                     let a = r.minX + CGFloat(s.start * pps), b = r.minX + CGFloat(max(s.end, s.start + 0.3) * pps)
@@ -194,11 +198,11 @@ final class TimelineView: NSView {
         ctx.restoreGState()
         if selected == pl.id { NSColor.controlAccentColor.setStroke(); path.lineWidth = 2; path.stroke() }
     }
-    private static func fits(_ r: NSRect) -> Int { Int(r.width * r.height / 60) + 20 }
+    private func fits(_ r: NSRect) -> Int { Int(r.width * r.height / (60 * text * text)) + 20 }
     private func write(_ s: String, _ r: NSRect) {
         // Laying out a ten minute answer to show three lines would be slow.
-        (String(s.prefix(Self.fits(r))) as NSString)
-            .draw(with: r, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: Self.words)
+        (String(s.prefix(fits(r))) as NSString)
+            .draw(with: r, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: words)
     }
 
     /// The sentences that are left after the cuts, with their time inside the piece. Kept until the piece changes.
@@ -221,11 +225,11 @@ final class TimelineView: NSView {
 
     private func drawRuler() {
         let steps: [Double] = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1200, 1800]
-        let step = steps.first { $0 * pps >= 60 } ?? 3600
+        let step = steps.first { $0 * pps >= 60 * text } ?? 3600
         var t = floor(offset / step) * step
         while x(t) < bounds.width, t <= total + step {
             NSColor.separatorColor.setFill(); NSRect(x: x(t), y: ruler - 6, width: 1, height: 6).fill()
-            (clock(t) as NSString).draw(at: NSPoint(x: x(t) + 3, y: 4), withAttributes: Self.small)
+            (clock(t) as NSString).draw(at: NSPoint(x: x(t) + 3, y: 4), withAttributes: small)
             t += step
         }
     }
@@ -233,7 +237,7 @@ final class TimelineView: NSView {
     private func drawOverview(_ p: Project, _ speakers: [String]) {
         let y = bounds.height - overview
         NSColor.separatorColor.setFill(); NSRect(x: 0, y: y, width: bounds.width, height: 0.5).fill()
-        ("Overview" as NSString).draw(at: NSPoint(x: 24, y: y + 7), withAttributes: Self.small)
+        ("Overview" as NSString).draw(at: NSPoint(x: 24, y: y + (overview - 12 * text) / 2), withAttributes: small)
         for pl in p.placed {
             Palette.color(pl.piece.speaker, in: p).withAlphaComponent(0.6).setFill()
             NSBezierPath(roundedRect: NSRect(x: header + CGFloat(pl.start * fit), y: y + 8, width: max(1.5, CGFloat((pl.end - pl.start) * fit) - 1), height: 10), xRadius: 2, yRadius: 2).fill()
@@ -267,6 +271,7 @@ struct Timeline: NSViewRepresentable {
             v.project = editor.project; v.waveforms = editor.waveforms; v.selected = editor.selected
             v.needsLayout = true; v.needsDisplay = true
         }
+        v.text = editor.prefs.scale
         v.show(time: transport.time, playing: transport.playing)
     }
     final class Coordinator { var file: URL? }

@@ -12,7 +12,8 @@ struct Preferences: Equatable, Codable {
     var bits = 24
     var leadIn = 2.0, me = ""
     var textSize = 13.0, documentSize = 17.0, serif = false, documentEdits = true
-    var look = ""
+    var look = "", scale = 1.0
+    static let scales = 0.8...2.0
 
     private static let key = "preferences"
     @MainActor static func load() -> Preferences {

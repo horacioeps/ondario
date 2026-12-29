@@ -132,7 +132,7 @@ import EditorCore
                 check(editor.cleanText.hasPrefix("\(p.placed[0].piece.speaker):") && !editor.cleanText.contains("\(all[1].text) \(all[2].text) \(all[3].text) \(all[4].text)"), "the copied text has no deleted words")
                 editor.prefs.documentEdits = true
                 editor.undo(); check(editor.project!.pieces == p.pieces, "undone")
-                let size = editor.prefs.documentSize; editor.zoomText(1); await wait(0.3); check(words.style.size == size + 1, "larger text"); editor.zoomText(-1)
+                let size = editor.prefs.documentSize; editor.zoomText(1); await wait(0.3); check(abs(words.style.size - size * 1.1) < 0.01, "larger text"); editor.zoomText(0)
             }
         }
         editor.tab = .settings; await shot("settings")
@@ -145,6 +145,16 @@ import EditorCore
         editor.prefs.levels = false; check(editor.sound.gains.isEmpty, "and it can be turned off")
         editor.prefs = Preferences()
         editor.tab = .news; await shot("news")
+        let book = ManualBook.shared
+        check(book.chapters.count > 5 && book.broken.isEmpty && Set(book.sections.map(\.id)).count == book.sections.count, "the manual has \(book.sections.count) sections and every link works \(book.broken)")
+        check(book.search("pauses toolbar").contains { $0.id == "pauses" } && book.search("xyzzy").isEmpty, "search in the manual")
+        editor.manualAt = "deleting-words"; editor.tab = .manual; await shot("manual"); editor.manualAt = nil
+        for _ in 0..<20 { editor.zoomText(1) }; check(editor.prefs.scale == 2, "text at most 200 %")
+        for t in [Tab.edit, .record, .document] { editor.tab = t; await shot("largest-\(t.rawValue.lowercased())") }
+        for _ in 0..<5 { editor.zoomText(-1) }
+        for t in Tab.allCases where t != .news { editor.tab = t; await shot("large-\(t.rawValue.lowercased())") }
+        for _ in 0..<20 { editor.zoomText(-1) }; check(editor.prefs.scale == 0.8, "and at least 80 %"); editor.tab = .edit; await shot("small")
+        editor.prefs = Preferences()
         check(Build.date != nil, Build.label)
         editor.tab = .edit; await wait(0.5)
     }
