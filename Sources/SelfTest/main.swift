@@ -274,5 +274,26 @@ check(back == p, "a project comes back the same")
 check(lib.newFile(for: "Ep 1/2: test") != u, "a second import never overwrites")
 check(try fm.contentsOfDirectory(atPath: audio.path).sorted() == before, "nothing was written next to the originals")
 
+print("State of an episode")
+var state = p; for i in state.pieces.indices { state.pieces[i].transcript = Transcript(text: "hello") }
+check(state.stage == .editing, "with text, being edited")
+state.exported = state.fingerprint; state.position = 9; state.pieces[0].speaker = "Other"; check(state.stage == .exported, "exported, whatever the names")
+state.gap += 1; check(state.stage == .editing, "until its sound changes")
+state.pieces[0].transcript = nil; check(state.stage == .noText, "without text")
+
+print("Old name")
+let oldHome = tmp.appendingPathComponent("Ondario"), newHome = tmp.appendingPathComponent("Ondalia")
+let takes = oldHome.appendingPathComponent("Recordings/In Progress"); try fm.createDirectory(at: takes, withIntermediateDirectories: true)
+var moved = p; moved.pieces[0].file = oldHome.path + "/Recordings/a.wav"
+try Library.save(moved, to: oldHome.appendingPathComponent("a.json"))
+try JSONEncoder().encode([takes.path + "/take.caf"]).write(to: takes.appendingPathComponent("recording.json"))
+let day = Date(timeIntervalSince1970: 1_700_000_000); try fm.setAttributes([.modificationDate: day], ofItemAtPath: oldHome.appendingPathComponent("a.json").path)
+check(Rename.move(oldHome, to: newHome) && !fm.fileExists(atPath: oldHome.path), "the folder moves")
+let after = try Library.load(newHome.appendingPathComponent("a.json"))
+check(after.pieces[0].file == newHome.path + "/Recordings/a.wav" && after.pieces[1...] == p.pieces[1...], "its recordings are found, and the others are not touched")
+check(try JSONDecoder().decode([String].self, from: Data(contentsOf: newHome.appendingPathComponent("Recordings/In Progress/recording.json"))) == [newHome.path + "/Recordings/In Progress/take.caf"], "also an unfinished one")
+check(Library.modified(newHome.appendingPathComponent("a.json")) == day, "and the order of the list stays")
+try fm.createDirectory(at: oldHome, withIntermediateDirectories: true); check(!Rename.move(oldHome, to: newHome), "never over a new folder")
+
 print(failures == 0 ? "All tests passed" : "\(failures) FAILED")
 exit(failures == 0 ? 0 : 1)

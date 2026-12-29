@@ -3,7 +3,10 @@ import SwiftUI
 /// MANUAL.md, the same file that is on GitHub: chapters (##) with sections (###). A link to a section is the one GitHub uses.
 struct ManualBook {
     enum Block { case paragraph(String), item(String, String), table([[String]]) }
-    struct Section: Identifiable { let id: String, title: String, isChapter: Bool; var text = "", blocks: [Block] = [] }
+    struct Section: Identifiable { let id: String, title: String, isChapter: Bool; var text = "", blocks: [Block] = []
+        /// The first paragraph, which is also what the card over a button says.
+        var summary: String { for case .paragraph(let t) in blocks { return t }; return "" }
+    }
     private(set) var chapters: [[Section]] = []
     var sections: [Section] { chapters.flatMap { $0 } }
 

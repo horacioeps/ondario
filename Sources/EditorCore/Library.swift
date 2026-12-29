@@ -6,8 +6,10 @@ public struct Library: Sendable {
     public init(folder: URL) { self.folder = folder }
 
     public static var standard: Library {
-        if let p = ProcessInfo.processInfo.environment["ONDARIO_LIBRARY"] { return Library(folder: URL(fileURLWithPath: p)) }
-        return Library(folder: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Music/\(AppInfo.name)"))
+        if let p = ProcessInfo.processInfo.environment["ONDALIA_LIBRARY"] { return Library(folder: URL(fileURLWithPath: p)) }
+        let music = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Music"), new = music.appendingPathComponent(AppInfo.name)
+        if Rename.move(music.appendingPathComponent("Ondario"), to: new) { Log.add("moved the episodes from Music/Ondario") }
+        return Library(folder: new)
     }
 
     public var files: [URL] {

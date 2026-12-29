@@ -1,8 +1,19 @@
 # Changelog
 
+## 0.2.3 · 29 December 2026
+
+- **The app is now called Ondalia.** Before, it was Ondario. Your episodes move by themselves from `Music/Ondario` to `Music/Ondalia`.
+- **Help cards:** leave the mouse still on a button and a card explains it. [Manual](MANUAL.md#help-on-every-button)
+- **How far each episode has got:** no text yet, being edited or exported. [Manual](MANUAL.md#your-episodes)
+- **Open in Claude Code** with the episode already explained, to ask for changes. [Manual](MANUAL.md#claude-code)
+- **Links to notes and tasks,** if you turn them on in Settings. [Manual](MANUAL.md#links-to-notes-and-tasks)
+- **Shortcuts next to the buttons,** which can be hidden with ⌃⌘K. [Manual](MANUAL.md#keyboard-shortcuts)
+- **A notice to restart** when a newer version is installed. [Manual](MANUAL.md#updates)
+- **Activity log,** in the Help menu, in case something fails. [Manual](MANUAL.md#activity-log)
+
 ## 0.2.2 · 29 December 2026
 
-- **Text size for the whole app:** the two A buttons at the top right, or ⌘+ and ⌘−, from 80 % to 200 %. ⌘0 goes back to normal.
+- **Text size for the whole app:** the two A buttons at the top right, or ⌘+ and ⌘−, from 80 % to 200 %. ⌘0 goes back to normal. [Manual](MANUAL.md#text-size)
 - **Manual,** in its own tab (⌘?), with contents and search.
 - **Help menu** with the manual, the keyboard shortcuts and what is new.
 - With large text or a narrow window, the tabs show only their icons.

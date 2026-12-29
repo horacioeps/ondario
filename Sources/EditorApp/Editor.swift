@@ -19,6 +19,12 @@ import UniformTypeIdentifiers
 
     @Published private(set) var entries: [Entry] = []
     @Published private(set) var file: URL?
+    /// What the list of episodes shows of each one.
+    struct Facts: Equatable { var modified: Date, stage: Stage, link: String? }
+    @Published private var known: [URL: Facts] = [:]
+    /// A newer build has been installed over this one.
+    @Published var updated = false
+    private var updates = UpdateWatcher(.read(Bundle.main.executableURL))
     @Published private(set) var project: Project?
     @Published private(set) var waveforms: [String: Waveform] = [:]
     @Published private(set) var silences: [String: [ClosedRange<Double>]] = [:]
@@ -38,7 +44,7 @@ import UniformTypeIdentifiers
     /// How loud each file is, in LUFS.
     private var loudness: [String: Double] = [:]
     @Published private(set) var exporting: Double?
-    @Published var message: String? { didSet { if let message, Tour.folder != nil { print("  message:", message) } } }
+    @Published var message: String? { didSet { if let message { Log.add("message: \(message)"); if Tour.folder != nil { print("  message:", message) } } } }
     @Published var choices: [URL] = []
     @Published private(set) var busy: String?
     @Published private(set) var transcribing: Set<UUID> = []
@@ -55,6 +61,7 @@ import UniformTypeIdentifiers
     init() {
         for p in [player, original] { p.defaultRate = Float(prefs.speed) }
         prefs.applyLook()
+        Log.add("started \(Build.label), macOS \(ProcessInfo.processInfo.operatingSystemVersionString)")
         refresh()
         player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 30), queue: .main) { [weak self] t in
             MainActor.assumeIsolated { self?.tick(t.seconds) }
@@ -63,11 +70,11 @@ import UniformTypeIdentifiers
             MainActor.assumeIsolated { self?.pause() }
         }
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.saveNow() }
+            MainActor.assumeIsolated { self?.saveNow(); Log.add("quit"); Log.flush() }
         }
         // Another program (Claude Code, a script) may change the open project.
         watcher = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.reloadIfChanged() }
+            MainActor.assumeIsolated { self?.reloadIfChanged(); self?.lookForUpdate() }
         }
         let last = UserDefaults.standard.string(forKey: "lastProject").map { URL(fileURLWithPath: $0) }
         if let e = entries.first(where: { $0.url.path == last?.path }) ?? entries.first { open(e.url) }
@@ -111,7 +118,56 @@ import UniformTypeIdentifiers
 
     // MARK: Projects
 
-    func refresh() { entries = library.files.map(Entry.init) }
+    func refresh() { entries = library.files.map(Entry.init); readFacts() }
+
+    /// The open episode, as it is now; the others, as they are in their file.
+    func facts(of e: Entry) -> Facts? {
+        if e.url == file, let p = project { return Facts(modified: savedAt, stage: p.stage, link: p.link) }
+        return known[e.url]
+    }
+    private func readFacts() {
+        let had = known, urls = entries.map(\.url)
+        Task {
+            known = await Task.detached(priority: .utility) {
+                var out: [URL: Facts] = [:]
+                for u in urls {
+                    let m = Library.modified(u)
+                    if let f = had[u], f.modified == m { out[u] = f } else if let p = try? Library.load(u) { out[u] = Facts(modified: m, stage: p.stage, link: p.link) }
+                }
+                return out
+            }.value
+        }
+    }
+
+    /// Only addresses that open something in another app or in the browser, never a file or a script.
+    static func linkURL(_ s: String) -> URL? {
+        guard let u = URL(string: s.trimmingCharacters(in: .whitespacesAndNewlines)), let scheme = u.scheme?.lowercased(), scheme.count > 1, !["file", "javascript", "data"].contains(scheme) else { return nil }
+        return u
+    }
+    func setLink(_ s: String?, of e: Entry) {
+        let new = s?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard new.isEmpty || Self.linkURL(new) != nil else { message = "That isn't an address. It has to start like obsidian:// or https://"; return }
+        open(e.url)
+        guard file == e.url else { return }
+        change(rebuilds: false) { $0.link = new.isEmpty ? nil : new }
+    }
+
+    func openManual(_ topic: String) { manualSearch = ""; manualAt = topic; tab = .manual }
+
+    /// Claude Code opens with the episode explained, and the person writes what to change.
+    func openInClaude() {
+        saveNow()
+        guard let u = file, let p = project, let link = ClaudeCode.link(for: u, p) else { return }
+        if Tour.folder == nil, NSWorkspace.shared.urlForApplication(toOpen: link) != nil, NSWorkspace.shared.open(link) { Log.add("opened “\(p.name)” in Claude Code"); return }
+        NSPasteboard.general.clearContents(); NSPasteboard.general.setString(ClaudeCode.prompt(for: u, p), forType: .string)
+        message = "Claude Code was not found on this Mac. What it needs to know about this episode has been copied: paste it in any agent that can change files."
+    }
+
+    private func lookForUpdate() {
+        if !updated, updates.isNew(.read(Bundle.main.executableURL)) { updated = true; Log.add("a newer build has been installed") }
+    }
+    var canRestart: Bool { !recorder.isRecording && !recorder.saving && exporting == nil && transcribing.isEmpty && busy == nil }
+    func restart() { guard canRestart else { return }; pause(); saveNow(); Log.add("restarting"); Relauncher.restart() }
 
     func open(_ u: URL) {
         guard u != file else { return }
@@ -124,7 +180,8 @@ import UniformTypeIdentifiers
             project = p
             transport.time = min(p.position, p.duration)
             if Tour.folder == nil { UserDefaults.standard.set(u.path, forKey: "lastProject") }
-            rebuild(); loadWaveforms()
+            Log.add("opened “\(p.name)”, \(p.pieces.count) pieces, \(clock(p.duration))")
+            rebuild(); loadWaveforms(); readFacts()
         } catch { message = "“\(u.lastPathComponent)” could not be opened: \(error.localizedDescription)" }
     }
 
@@ -157,6 +214,7 @@ import UniformTypeIdentifiers
                 var p = read; p.gap = prefs.gap
                 let u = library.newFile(for: p.name)
                 try Library.save(p, to: u)
+                Log.add("imported \(p.pieces.count) recordings from \(folder.path)")
                 refresh(); open(u)
                 if !skipped.isEmpty { message = "These files could not be opened and were left out: \(skipped.joined(separator: ", "))" }
             } catch { if !Task.isCancelled { busy = nil; message = error.localizedDescription } }
@@ -175,7 +233,7 @@ import UniformTypeIdentifiers
 
     func trash(_ e: Entry) {
         if e.url == file { pause(); saveNow(); file = nil; project = nil; player.replaceCurrentItem(with: nil) }
-        do { try FileManager.default.trashItem(at: e.url, resultingItemURL: nil) } catch { message = error.localizedDescription }
+        do { try FileManager.default.trashItem(at: e.url, resultingItemURL: nil); Log.add("moved “\(e.name)” to the Trash") } catch { message = error.localizedDescription }
         refresh()
     }
 
@@ -198,8 +256,9 @@ import UniformTypeIdentifiers
 
     private func apply(_ p: Project, rebuilds: Bool) {
         // Keep the playhead on the same words when a piece before it goes in or out.
-        let anchor = place(at: transport.time).map { ($0.id, $0.piece.source(at: transport.time - $0.start)) }
+        let exported = project?.exported, anchor = place(at: transport.time).map { ($0.id, $0.piece.source(at: transport.time - $0.start)) }
         project = p
+        project?.exported = exported  // undoing an edit doesn't undo an export
         if let s = selection, !p.pieces.contains(where: { $0.id == s.piece }) { selection = nil }
         if rebuilds {
             if let (id, offset) = anchor, let now = p.placed.first(where: { $0.id == id }) { transport.time = now.start + now.piece.heard(at: offset) }
@@ -349,6 +408,7 @@ import UniformTypeIdentifiers
             try Library.save(Project(name: name, folder: u.deletingLastPathComponent().path, gap: prefs.gap, pieces: [piece]), to: f)
             refresh(); open(f)
         }
+        Log.add("recorded \(clock(seconds)) in \(u.lastPathComponent)")
         tab = .edit; show(piece.id)
     }
 
@@ -421,7 +481,7 @@ import UniformTypeIdentifiers
         if p.runModal() == .OK, let u = p.url { export(to: u, reveal: true) }
     }
     func export(to u: URL, reveal: Bool) {
-        guard let p = project, exporting == nil else { return }
+        guard let p = project, let source = file, exporting == nil else { return }
         // Writing over one of the recordings would destroy it.
         guard !p.pieces.contains(where: { $0.url.resolvingSymlinksInPath().standardizedFileURL == u.resolvingSymlinksInPath().standardizedFileURL }) else {
             message = "That file is one of the recordings of this episode. Choose another name."; return
@@ -443,6 +503,9 @@ import UniformTypeIdentifiers
             }
             do {
                 try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
+                Log.add("exported “\(p.name)”, \(clock(p.duration)), to \(u.path)")
+                if file == source { project?.exported = p.fingerprint; scheduleSave() }
+                else if var q = try? Library.load(source) { q.exported = p.fingerprint; try? Library.save(q, to: source); readFacts() }
                 if reveal { NSWorkspace.shared.activateFileViewerSelecting([u]) }
             } catch is CancellationError {} catch { message = error.localizedDescription }
         }
@@ -549,6 +612,7 @@ import UniformTypeIdentifiers
                     guard file == target else { group.cancelAll(); return }
                     switch result {
                     case .success(let t):
+                        Log.add("transcribed \((f as NSString).lastPathComponent) \(key == nil ? "on this Mac" : "with OpenAI"), \(t.words.count) words")
                         change(rebuilds: false) { p in for i in p.pieces.indices where p.pieces[i].file == f { p.pieces[i].transcript = t } }
                         transcribing.subtract(pieces.filter { $0.file == f }.map(\.id))
                     case .failure(let e): message = e.localizedDescription; left = []

@@ -2,11 +2,11 @@ import AppKit
 import AVFoundation
 import EditorCore
 
-/// ONDARIO_TOUR=<folder> opens the app, uses it by itself, checks what happens, saves pictures and quits.
+/// ONDALIA_TOUR=<folder> opens the app, uses it by itself, checks what happens, saves pictures and quits.
 /// The window is never shown, and there is no sound and no Dock icon, so it doesn't disturb whoever is working.
 /// It makes the README screenshots and is the test of everything that needs a window.
 @MainActor enum Tour {
-    static let folder = ProcessInfo.processInfo.environment["ONDARIO_TOUR"]
+    static let folder = ProcessInfo.processInfo.environment["ONDALIA_TOUR"]
 
     static func run(_ editor: Editor, _ handle: TimelineHandle) async {
         guard let path = folder else { return }
@@ -48,6 +48,7 @@ import EditorCore
         await editing(editor, p, check, wait, shot, dir)
         await tabs(editor, p, check, wait, shot)
         await recording(editor, p, check, wait, shot)
+        await extras(editor, p, check, wait, shot, dir)
 
         editor.seek(last.end - 0.6); editor.play(); await wait(1.6)
         check(!editor.transport.playing, "stops by itself at the end")
@@ -110,6 +111,47 @@ import EditorCore
         check(editor.project!.pieces.count == p.pieces.count + 1 && editor.project!.pieces.contains { $0.speaker == "Me" }, "or a piece of the open one"); editor.undo()
         check(editor.project!.pieces == p.pieces, "which can be undone")
         editor.prefs = Preferences()
+    }
+
+    /// Help cards, the state of the episode, links, Claude Code, the notice of a new version and the log.
+    private static func extras(_ editor: Editor, _ p: Project, _ check: (Bool, String) -> Void, _ wait: (Double) async -> Void, _ shot: (String) async -> Void, _ dir: URL) async {
+        let cards = Explainer.shared, ids = Set(ManualBook.shared.sections.map(\.id)), me = editor.entries.first { $0.url == editor.file }!
+        editor.tab = .document; await wait(0.4); editor.tab = .edit; await wait(0.4)
+        check(cards.topics.count > 12 && cards.topics.isSubset(of: ids), "\(cards.topics.count) buttons are explained in the manual \(cards.topics.subtracting(ids))")
+        check(Tab.allCases.allSatisfy { ids.contains($0.topic) } && ManualBook.shared.sections.allSatisfy { !$0.summary.isEmpty }, "every tab has its section, and every section a summary")
+        check(NewsView.links.count > 5 && Set(NewsView.links).isSubset(of: ids), "the news lead to the manual \(Set(NewsView.links).subtracting(ids))")
+        if let c = cards.center(of: "pauses") {
+            editor.prefs.cardDelay = 1; cards.testMouse = c; await wait(0.7); check(cards.shown == nil, "no card at once")
+            await wait(1); check(cards.shown == "pauses", "a card after a moment")
+            if let v = cards.card, let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) { v.cacheDisplay(in: v.bounds, to: rep); try? rep.representation(using: .png, properties: [:])?.write(to: dir.appendingPathComponent("card.png")) }
+            cards.openManual(); check(editor.tab == .manual && editor.manualAt == "pauses" && cards.shown == nil, "a click on it opens the manual there")
+            editor.prefs.cards = false; cards.testMouse = CGPoint(x: c.x + 5, y: c.y); await wait(1.6); check(cards.shown == nil, "and they can be turned off")
+        } else { check(false, "the Pauses button is explained") }
+        cards.testMouse = nil; editor.manualAt = nil; editor.tab = .edit; editor.prefs = Preferences()
+
+        // The export of the earlier test had a deleted word, so the episode is being edited again.
+        check(editor.facts(of: me)?.stage == p.stage && p.stage != .exported, "state: \(p.stage.rawValue)")
+        let out = dir.appendingPathComponent("state.wav")
+        editor.export(to: out, reveal: false); for _ in 0..<240 where editor.exporting != nil { await wait(0.1) }
+        try? FileManager.default.removeItem(at: out)
+        check(editor.facts(of: me)?.stage == .exported, "exported")
+        editor.toggle(p.pieces[0].id); check(editor.facts(of: me)?.stage != .exported, "after a change, no longer"); editor.undo()
+        check(editor.facts(of: me)?.stage == .exported, "undone, exported again")
+        editor.prefs.links = true; editor.setLink("file:///etc/hosts", of: me); check(editor.project?.link == nil && editor.message != nil, "a file is not a link"); editor.message = nil
+        editor.setLink(" obsidian://open?vault=Notes&file=River ", of: me); check(editor.facts(of: me)?.link == "obsidian://open?vault=Notes&file=River", "link to a note")
+        editor.updated = true; await shot("extras"); editor.updated = false
+        editor.setLink(nil, of: me); check(editor.project?.link == nil, "without a link"); editor.prefs = Preferences()
+        editor.prefs.keys = false; await shot("no-keys"); editor.prefs = Preferences()
+
+        let link = ClaudeCode.link(for: editor.file!, p), q = link.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false)?.queryItems }
+        check(link?.scheme == "claude-cli" && q?.last?.value == ClaudeCode.prompt(for: editor.file!, p) && q?.first?.value == editor.library.folder.path && q!.last!.value!.count < 4000, "Claude Code gets the whole explanation")
+        func stamp(_ n: Int) -> UpdateWatcher.Stamp { .init(inode: n, size: 1, modified: .distantPast) }
+        var w = UpdateWatcher(stamp(1))
+        check(!w.isNew(stamp(1)) && !w.isNew(nil) && !w.isNew(stamp(2)) && w.isNew(stamp(2)), "a new version is noticed once it is whole")
+        check(!editor.updated, "and not when there is none")
+        Log.flush(); let log = (try? String(contentsOf: Log.file, encoding: .utf8)) ?? ""
+        check(["started", "opened “", "exported “", "recorded "].allSatisfy(log.contains) && log.split(separator: "\n").allSatisfy { $0.hasPrefix("20") }, "the log has what was done")
+        check(!p.pieces.compactMap { $0.transcript?.text }.contains { $0.count > 30 && log.contains($0.prefix(30)) }, "and nothing of what is said")
     }
 
     /// The other tabs, and that each setting does something.

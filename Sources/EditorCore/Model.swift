@@ -2,8 +2,8 @@ import Foundation
 
 /// The name lives here and in scripts/build-app.sh, nowhere else.
 public enum AppInfo {
-    public static let name = "Ondario"
-    public static let id = "com.horacio.ondario"
+    public static let name = "Ondalia"
+    public static let id = "com.horacio.ondalia"
 }
 
 /// A stretch of text with its place in the source file, in seconds.
@@ -64,6 +64,10 @@ public struct Project: Codable, Equatable, Sendable {
     public var pieces: [Piece]
     /// Where you left off, in seconds of the episode.
     public var position: Double
+    /// The fingerprint it had when it was last exported.
+    public var exported: String?
+    /// Address of its note or task in another app.
+    public var link: String?
 
     public init(name: String, folder: String, gap: Double = 0.7, pieces: [Piece], position: Double = 0) {
         self.name = name; self.folder = folder; self.gap = gap; self.pieces = pieces; self.position = position

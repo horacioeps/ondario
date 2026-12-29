@@ -1,12 +1,12 @@
-# Ondario
+# Ondalia
 
 **A light, native Mac editor for podcasts made of voice notes.** Record your voice or import a folder of recordings, and see the episode already assembled: one track per speaker, the file each piece comes from, and the transcript under the sound.
 
-![Ondario: three speakers on their own tracks; in the text, two words are struck through and a pause has been shortened](docs/screenshot.png)
+![Ondalia: three speakers on their own tracks; in the text, two words are struck through and a pause has been shortened](docs/screenshot.png)
 
 <sub>The episode in the pictures is invented. `scripts/make_demo.py` makes it with the Mac's own voices.</sub>
 
-**[Download for Mac](https://github.com/horacioeps/ondario/releases/latest)** · macOS 14 or later, Apple silicon and Intel
+**[Download for Mac](https://github.com/horacioeps/ondalia/releases/latest)** · macOS 14 or later, Apple silicon and Intel
 
 ## What it does
 
@@ -26,7 +26,9 @@
 - **Your recordings are never changed,** copied or moved. A project only stores where they are and what is cut.
 - **Saves by itself,** also where you left off. Undo goes back 100 steps.
 - **Light.** The app takes about 3 MB of disk and, in our tests, 65 to 90 MB of memory while playing episodes from 1 to 91 minutes.
-- **Open to other programs.** A project is one JSON file in `~/Music/Ondario`. If a script or an agent such as Claude Code changes it, the window updates, and you can undo it.
+- **Works with Claude Code.** One button opens it with the episode already explained, and you write what to change. You see the changes at once and can undo them.
+- **Help where you need it.** Leave the mouse still on a button and a card explains it.
+- **Open to other programs.** A project is one JSON file in `~/Music/Ondalia`. If a script or an agent such as Claude Code changes it, the window updates, and you can undo it.
 
 ![The Record tab: a large record button, the waveform and a button to go back a phrase](docs/record.png)
 
@@ -34,13 +36,13 @@
 
 ## Install
 
-Download the zip from [Releases](https://github.com/horacioeps/ondario/releases/latest), open it and move Ondario to Applications. The app is signed and notarized by Apple.
+Download the zip from [Releases](https://github.com/horacioeps/ondalia/releases/latest), open it and move Ondalia to Applications. The app is signed and notarized by Apple.
 
 Or build it yourself, with Xcode 26 and no other dependencies. The Command Line Tools are enough if you don't need transcription on the Mac:
 
 ```bash
-git clone https://github.com/horacioeps/ondario.git
-cd ondario
+git clone https://github.com/horacioeps/ondalia.git
+cd ondalia
 scripts/build-app.sh --install     # to ~/Applications
 ```
 
@@ -59,9 +61,9 @@ To cut by words, the text needs a time for each word. Press **Transcribe** in th
 
 To use a key, open **Settings** (⌘,), paste it and press **Save**. It is stored in the macOS Keychain, never in a project or in this repository.
 
-With a key on macOS 26, Ondario takes the text from OpenAI and the word times from your Mac, which are more exact. On earlier systems cuts rely on OpenAI's times, often a fifth of a second off: listen to each cut.
+With a key on macOS 26, Ondalia takes the text from OpenAI and the word times from your Mac, which are more exact. On earlier systems cuts rely on OpenAI's times, often a fifth of a second off: listen to each cut.
 
-Ondario also reads transcripts you already have: Whisper `.json` or plain `.txt` files with the same name as the audio, next to it or in a folder whose name starts with `transcri`. With times per sentence you can delete whole sentences; with plain text you can only read.
+Ondalia also reads transcripts you already have: Whisper `.json` or plain `.txt` files with the same name as the audio, next to it or in a folder whose name starts with `transcri`. With times per sentence you can delete whole sentences; with plain text you can only read.
 
 ## File names
 
@@ -84,6 +86,8 @@ episode_R01_03_nora_answer.m4a
 | ← | In Record, go back a phrase and record again |
 | ⌘1 … ⌘6 | Tabs |
 | ⌘+ ⌘− ⌘0 | Larger, smaller or normal text |
+| ⌥⌘C | Open in Claude Code |
+| ⌃⌘K | Show or hide the shortcuts next to the buttons |
 | ⌘? | Manual |
 | ← → | 5 seconds back or forward, or what you choose in Settings |
 | ⌘← ⌘→ | Previous or next piece |
@@ -113,7 +117,11 @@ episode_R01_03_nora_answer.m4a
 | `Sources/SelfTest` | Tests that build audio, assemble it and measure the result: `swift run SelfTest` |
 | `scripts` | App bundle, icon and demo episode |
 
-`ONDARIO_TOUR=<folder>` makes the app use itself without showing a window, check what happens and save the pictures of this page.
+`ONDALIA_TOUR=<folder>` makes the app use itself without showing a window, check what happens and save the pictures of this page.
+
+## Name
+
+Until version 0.2.2 this app was called Ondario. It has no relation to the music player called Ondalia in the App Store.
 
 ## License
 

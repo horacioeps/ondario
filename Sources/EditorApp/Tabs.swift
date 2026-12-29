@@ -8,6 +8,10 @@ enum Tab: String, CaseIterable, Identifiable {
     var icon: String {
         switch self { case .edit: "waveform"; case .record: "mic"; case .document: "doc.text"; case .settings: "slider.horizontal.3"; case .manual: "book"; case .news: "sparkles" }
     }
+    /// Its section of the manual.
+    var topic: String {
+        switch self { case .edit: "editing-by-text"; case .record: "recording"; case .document: "the-document"; case .settings: "settings"; case .manual: "getting-started"; case .news: "whats-new" }
+    }
 }
 
 struct TabStrip: View {
@@ -15,28 +19,31 @@ struct TabStrip: View {
     /// With large text or a narrow window, the names go first and then those of the buttons.
     var body: some View {
         HStack(spacing: 10) {
-            ViewThatFits(in: .horizontal) { row(names: true, buttons: true); row(names: true, buttons: false); row(names: false, buttons: false) }
-            TextSizeButtons(editor: editor)
+            ViewThatFits(in: .horizontal) { row(names: true, buttons: true, keys: true); row(names: true, buttons: true); row(names: true, buttons: false); row(names: false, buttons: false) }
+            TextSizeButtons(editor: editor).explains("text-size")
         }
         .padding(.horizontal, 10).padding(.vertical, 5).background(Color(nsColor: .windowBackgroundColor))
         .overlay(alignment: .bottom) { Divider() }
     }
-    private func row(names: Bool, buttons: Bool) -> some View {
+    private func row(names: Bool, buttons: Bool, keys: Bool = false) -> some View {
         HStack(spacing: 4) {
-            ForEach(Tab.allCases) { t in
+            ForEach(Array(Tab.allCases.enumerated()), id: \.element) { i, t in
                 let on = editor.tab == t
                 Button { editor.tab = t } label: {
-                    only(!names, Label(t.rawValue, systemImage: t.icon)).sized(13, on ? .semibold : .regular).lineLimit(1).fixedSize()
+                    HStack(spacing: 5) {
+                        only(!names, Label(t.rawValue, systemImage: t.icon)).sized(13, on ? .semibold : .regular).lineLimit(1).fixedSize()
+                        if keys { Key("⌘\(i + 1)") }
+                    }
                         .padding(.horizontal, 12).padding(.vertical, 6)
                         .background(on ? Color.accentColor.opacity(0.16) : .clear, in: RoundedRectangle(cornerRadius: 6)).contentShape(Rectangle())
                 }
-                .buttonStyle(.plain).foregroundStyle(on ? Color.accentColor : .primary).help(t.rawValue)
+                .buttonStyle(.plain).foregroundStyle(on ? Color.accentColor : .primary).help("\(t.rawValue) (⌘\(i + 1))").explains(t.topic)
                 .accessibilityAddTraits(on ? .isSelected : [])
             }
             Spacer(minLength: 8)
             if editor.tab == .document, editor.project != nil {
-                Toggle("Show edits", isOn: $editor.prefs.documentEdits).toggleStyle(.checkbox).fixedSize().help("Show the pauses and the deleted words, struck through")
-                Button { editor.copyText() } label: { only(!buttons, Label("Copy Text", systemImage: "doc.on.doc")) }.fixedSize().help("Copy what is heard, with the name of each speaker")
+                Toggle("Show edits", isOn: $editor.prefs.documentEdits).toggleStyle(.checkbox).fixedSize().help("Show the pauses and the deleted words, struck through").explains("the-document")
+                Button { editor.copyText() } label: { only(!buttons, Label("Copy Text", systemImage: "doc.on.doc")) }.fixedSize().help("Copy what is heard, with the name of each speaker").explains("the-document")
             }
         }
     }
@@ -47,10 +54,15 @@ struct TabStrip: View {
 struct StatusBar: View {
     @ObservedObject var editor: Editor
     var body: some View {
-        HStack {
+        HStack(spacing: 10) {
+            if editor.updated {
+                Label("A newer version is installed.", systemImage: "arrow.triangle.2.circlepath").sized(12)
+                Button("Restart") { editor.restart() }.disabled(!editor.canRestart).help("Everything is saved and the app opens again where you left it")
+            }
             Spacer()
-            Button(Build.label) { editor.tab = .news }.buttonStyle(.plain).sized(10).monospacedDigit().foregroundStyle(.secondary).help("What’s new in this version")
+            Button(Build.label) { editor.tab = .news }.buttonStyle(.plain).sized(10).monospacedDigit().foregroundStyle(.secondary).help("What’s new in this version").explains("whats-new")
         }
+        .explains(editor.updated ? "updates" : "whats-new")
         .padding(.horizontal, 12).padding(.vertical, 4).background(Color(nsColor: .windowBackgroundColor))
         .overlay(alignment: .top) { Divider() }
     }
@@ -106,6 +118,7 @@ struct DocumentView: View {
 
 /// CHANGELOG.md, the same file that is on GitHub.
 struct NewsView: View {
+    @ObservedObject var editor: Editor
     @Environment(\.textScale) private var scale
     private static let lines: [String] = {
         guard let u = Bundle.main.url(forResource: "CHANGELOG", withExtension: "md"), let s = try? String(contentsOf: u, encoding: .utf8) else { return ["The list of changes is missing from this build."] }
@@ -125,7 +138,13 @@ struct NewsView: View {
             }
             .sized(14).lineSpacing(3).frame(maxWidth: 680 * scale, alignment: .leading).padding(36).frame(maxWidth: .infinity)
         }.background(Color(nsColor: .textBackgroundColor))
+        // “Manual” at the end of a line opens its section here; on GitHub the same link opens the file.
+        .environment(\.openURL, OpenURLAction { u in
+            guard u.scheme == nil, u.path == "MANUAL.md", let to = u.fragment else { return .systemAction }
+            editor.openManual(to); return .handled
+        })
     }
+    static var links: [String] { lines.flatMap { $0.matches(of: #/\]\(MANUAL\.md#([^)]+)\)/#).map { String($0.1) } } }
     private func text(_ s: String) -> Text { Text((try? AttributedString(markdown: s)) ?? AttributedString(s)) }
 }
 
@@ -144,7 +163,7 @@ struct SettingsView: View {
             Section {
                 Toggle("Give every recording the same volume", isOn: $editor.prefs.levels)
                 number("Volume", $editor.prefs.loudness, -24...(-12), 0.5, "%.1f LUFS").disabled(!editor.prefs.levels)
-            } header: { head("Volume") } footer: {
+            } header: { head("Volume").explains("volume") } footer: {
                 note("You hear it while editing and in the exported file. −16 LUFS is the usual level for podcasts. Peaks are softened so that they don’t distort. Your recordings are not changed.")
             }
             Section {
@@ -174,6 +193,9 @@ struct SettingsView: View {
                 number("Text size, everywhere", Binding(get: { editor.prefs.scale * 100 }, set: { editor.prefs.scale = $0 / 100 }), 80...200, 10, "%.0f %%")
                 number("Text size in Document", $editor.prefs.documentSize, 12...32, 1, "%.0f pt")
                 number("Text size in Edit", $editor.prefs.textSize, 11...24, 1, "%.0f pt")
+                Toggle("Show the shortcuts next to the buttons", isOn: $editor.prefs.keys)
+                Toggle("Explain a button when the mouse stays still on it", isOn: $editor.prefs.cards)
+                number("After", $editor.prefs.cardDelay, 1...10, 1, "%.0f s").disabled(!editor.prefs.cards)
                 Picker("Letters in Document", selection: $editor.prefs.serif) { Text("Sans serif").tag(false); Text("Serif").tag(true) }
                 Picker("Appearance", selection: $editor.prefs.look) { Text("Same as the Mac").tag(""); Text("Light").tag("light"); Text("Dark").tag("dark") }
             }
@@ -195,8 +217,12 @@ struct SettingsView: View {
                 note("The key is optional. Without one, macOS 26 transcribes on this Mac. With one, Transcribe sends the audio to OpenAI, which charges your account and writes better text. The key stays in the macOS Keychain.")
             }
             Section {
+                Toggle("Link episodes to notes and tasks", isOn: $editor.prefs.links)
+            } header: { head("Other apps") } footer: { note("Right-click an episode to paste the address of its note in Obsidian, or of its task. A link icon next to the episode opens it.") }
+            Section {
                 HStack {
                     Button("Show Projects in Finder") { NSWorkspace.shared.open(editor.library.folder) }
+                    Button("Show Activity Log") { Log.flush(); NSWorkspace.shared.activateFileViewerSelecting([Log.file]) }
                     Spacer()
                     Button("Restore Defaults") { editor.prefs = Preferences() }.disabled(editor.prefs == Preferences()).help("Everything on this page, except the key and this episode’s silence")
                 }

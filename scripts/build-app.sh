@@ -3,8 +3,8 @@
 # --universal builds for Apple silicon and Intel (slower).
 set -euo pipefail
 cd "$(dirname "$0")/.."
-NAME="Ondario"          # also in Sources/EditorCore/Model.swift
-ID="com.horacio.ondario"
+NAME="Ondalia"          # also in Sources/EditorCore/Model.swift
+ID="com.horacio.ondalia"
 # The speech recognition of macOS 26 needs the SDK of Xcode 26. Without it everything else works the same.
 [[ -z "${DEVELOPER_DIR:-}" && -d /Applications/Xcode.app ]] && export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 VERSION=$(<VERSION)
@@ -23,8 +23,8 @@ else
 fi
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-mv build/EditorApp "$APP/Contents/MacOS/Ondario"
-strip -x "$APP/Contents/MacOS/Ondario"
+mv build/EditorApp "$APP/Contents/MacOS/Ondalia"
+strip -x "$APP/Contents/MacOS/Ondalia"
 [[ -f Resources/AppIcon.icns ]] && cp Resources/AppIcon.icns "$APP/Contents/Resources/"
 cp CHANGELOG.md MANUAL.md "$APP/Contents/Resources/"
 cat > "$APP/Contents/Info.plist" <<PLIST
@@ -34,12 +34,12 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleName</key><string>$NAME</string>
   <key>CFBundleDisplayName</key><string>$NAME</string>
   <key>CFBundleIdentifier</key><string>$ID</string>
-  <key>CFBundleExecutable</key><string>Ondario</string>
+  <key>CFBundleExecutable</key><string>Ondalia</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$VERSION</string>
   <key>CFBundleVersion</key><string>$VERSION</string>
-  <key>OndarioBuilt</key><string>$(date -u +%Y-%m-%dT%H:%M:%SZ)</string>
+  <key>OndaliaBuilt</key><string>$(date -u +%Y-%m-%dT%H:%M:%SZ)</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.music</string>
   <key>NSMicrophoneUsageDescription</key><string>To record your voice when you press Record.</string>

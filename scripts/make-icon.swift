@@ -1,4 +1,4 @@
-// Ondario's icon: two voices as waves, one cut into the other. swift scripts/make-icon.swift out.png 512
+// Ondalia's icon: two voices as waves, one cut into the other. swift scripts/make-icon.swift out.png 512
 import AppKit
 let size = CGFloat(Int(CommandLine.arguments[2])!)
 let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size), pixelsHigh: Int(size), bitsPerSample: 8, samplesPerPixel: 4,

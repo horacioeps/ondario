@@ -173,7 +173,7 @@ import SwiftUI
         if fake != nil { if timer == nil { fake?(sink); run() }; return true }
         if engine?.isRunning == true { return true }
         guard await AVCaptureDevice.requestAccess(for: .audio) else {
-            editor?.message = "Ondario can't use the microphone. Allow it in System Settings, Privacy & Security, Microphone."; return false
+            editor?.message = "Ondalia can't use the microphone. Allow it in System Settings, Privacy & Security, Microphone."; return false
         }
         let e = AVAudioEngine(), f = e.inputNode.outputFormat(forBus: 0), sink = sink
         guard f.sampleRate > 0, f.channelCount > 0 else { editor?.message = "No microphone was found."; return false }
@@ -291,9 +291,9 @@ struct RecordView: View {
                 Text(String(format: "%@.%d", clock(model.now), Int(model.now * 10) % 10)).sized(58, .light).monospacedDigit()
                 Text(status).foregroundStyle(model.state == .recording ? .red : .secondary).sized(15)
             }.padding(.top, 8)
-            RecordingWave(model: model).frame(maxHeight: 220).frame(minHeight: 110)
+            RecordingWave(model: model).explains("replacing-a-part").frame(maxHeight: 220).frame(minHeight: 110)
             HStack(spacing: 34) {
-                side("Go Back a Phrase", "arrow.uturn.backward", "←") { model.back() }.disabled(model.now < 0.05)
+                side("Go Back a Phrase", "arrow.uturn.backward", "←") { model.back() }.explains("when-you-make-a-mistake").disabled(model.now < 0.05)
                 Button { model.toggle() } label: {
                     ZStack {
                         Circle().strokeBorder(.secondary.opacity(0.5), lineWidth: 3)
@@ -311,7 +311,7 @@ struct RecordView: View {
                 Spacer()
                 if model.saving { ProgressView().controlSize(.small) }
                 if let p = editor.project { Button("Add to “\(p.name)”") { model.finish(newEpisode: false) }.disabled(!ready).lineLimit(1) }
-                Button("Make an Episode") { model.finish(newEpisode: true) }.buttonStyle(.borderedProminent).disabled(!ready)
+                Button("Make an Episode") { model.finish(newEpisode: true) }.explains("using-the-recording").buttonStyle(.borderedProminent).disabled(!ready)
             }.controlSize(.large)
         }
         .padding(24).frame(maxWidth: 980).frame(maxWidth: .infinity, maxHeight: .infinity).background(Color(nsColor: .textBackgroundColor))
@@ -334,7 +334,7 @@ struct RecordView: View {
     }
     private func side(_ title: String, _ icon: String, _ key: String, _ act: @escaping () -> Void) -> some View {
         Button(action: act) {
-            VStack(spacing: 5) { Image(systemName: icon).sized(17).frame(minHeight: 24); Text(title).sized(12); Text(key).sized(10).foregroundStyle(.tertiary) }.frame(minWidth: 130).contentShape(Rectangle())
+            VStack(spacing: 5) { Image(systemName: icon).sized(17).frame(minHeight: 24); Text(title).sized(12); Key(key) }.frame(minWidth: 130).contentShape(Rectangle())
         }.buttonStyle(.plain)
     }
 }

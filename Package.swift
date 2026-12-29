@@ -2,7 +2,7 @@
 import PackageDescription
 
 let package = Package(
-    name: "Ondario",
+    name: "Ondalia",
     platforms: [.macOS(.v14)],
     targets: [
         .target(name: "EditorCore"),

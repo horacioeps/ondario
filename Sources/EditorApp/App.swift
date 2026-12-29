@@ -22,6 +22,7 @@ import SwiftUI
                 Button("Add Audio to This Episode…") { editor.chooseAudio(before: editor.afterSelected) }
                     .keyboardShortcut("o", modifiers: [.command, .shift]).disabled(editor.project == nil)
                 Divider()
+                Button("Open in Claude Code") { editor.openInClaude() }.keyboardShortcut("c", modifiers: [.command, .option]).disabled(editor.project == nil)
                 Button("Export WAV…") { editor.chooseExport() }.keyboardShortcut("s", modifiers: [.command, .shift])
                     .disabled(editor.project == nil || editor.exporting != nil)
             }
@@ -34,12 +35,15 @@ import SwiftUI
                 Button("Larger Text") { editor.zoomText(1) }.keyboardShortcut("+")
                 Button("Smaller Text") { editor.zoomText(-1) }.keyboardShortcut("-")
                 Button("Normal Text Size") { editor.zoomText(0) }.keyboardShortcut("0")
+                Toggle("Show Shortcuts", isOn: $editor.prefs.keys).keyboardShortcut("k", modifiers: [.command, .control])
                 Divider()
             }
             CommandGroup(replacing: .help) {
                 Button("\(AppInfo.name) Manual") { editor.tab = .manual }.keyboardShortcut("?")
-                Button("Keyboard Shortcuts") { editor.manualSearch = ""; editor.manualAt = "keyboard-shortcuts"; editor.tab = .manual }
+                Button("Keyboard Shortcuts") { editor.openManual("keyboard-shortcuts") }
                 Button("What’s New") { editor.tab = .news }
+                Divider()
+                Button("Show Activity Log") { Log.flush(); NSWorkspace.shared.activateFileViewerSelecting([Log.file]) }
             }
             CommandGroup(replacing: .undoRedo) {
                 Button("Undo") { if editor.tab == .record { editor.recorder.undo() } else { editor.undo() } }.keyboardShortcut("z").disabled(editor.tab != .record && !editor.canUndo)

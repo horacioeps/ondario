@@ -14,19 +14,15 @@ struct MainView: View {
             List(selection: Binding(get: { editor.file }, set: { if let u = $0 { editor.open(u) } })) {
                 Section {
                     ForEach(editor.entries) { e in
-                        Label(e.name, systemImage: "waveform").font(.system(size: 13 * editor.prefs.scale)).padding(.vertical, 6 * (editor.prefs.scale - 1)).lineLimit(1).help(e.name).tag(e.url)
-                            .contextMenu {
-                                Button("Show Project File in Finder") { NSWorkspace.shared.activateFileViewerSelecting([e.url]) }
-                                Button("Move Project to Trash") { editor.trash(e) }
-                            }
+                        EpisodeRow(editor: editor, entry: e).tag(e.url)
                     }
                 } header: { Text("Episodes").sized(11, .semibold) }
             }
             .navigationSplitViewColumnWidth(min: 160, ideal: 200, max: 320)
             .safeAreaInset(edge: .bottom) {
                 VStack(spacing: 8) {
-                    Button { editor.newRecording() } label: { Label { Text("Record") } icon: { Image(systemName: "record.circle").foregroundStyle(.red) }.frame(maxWidth: .infinity) }.help("Record with the microphone (⌘N)")
-                    Button { editor.chooseFolder() } label: { Label("Import Folder…", systemImage: "folder.badge.plus").lineLimit(1).minimumScaleFactor(0.6).frame(maxWidth: .infinity) }
+                    Button { editor.newRecording() } label: { HStack { Label { Text("Record") } icon: { Image(systemName: "record.circle").foregroundStyle(.red) }; Key("⌘N") }.frame(maxWidth: .infinity) }.help("Record with the microphone (⌘N)").explains("recording")
+                    Button { editor.chooseFolder() } label: { HStack { Label("Import Folder…", systemImage: "folder.badge.plus").lineLimit(1).minimumScaleFactor(0.6); Key("⌘O") }.frame(maxWidth: .infinity) }.explains("importing-a-folder")
                 }.controlSize(.large).padding(10)
             }
         } detail: {
@@ -42,7 +38,7 @@ struct MainView: View {
                         if let p = editor.project { DocumentView(editor: editor, project: p).overlay(alignment: .bottom) { SelectionBar(editor: editor) } } else { empty }
                     case .settings: SettingsView(editor: editor).background(Color(nsColor: .windowBackgroundColor))
                     case .manual: ManualView(editor: editor)
-                    case .news: NewsView()
+                    case .news: NewsView(editor: editor)
                     }
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
                 StatusBar(editor: editor)
@@ -53,18 +49,19 @@ struct MainView: View {
         .toolbar {
             // The id draws them again when the window becomes active; otherwise macOS leaves some gray.
             ToolbarItem(placement: .principal) {
-                HStack(spacing: 4) { TransportBar(editor: editor, transport: editor.transport) }.disabled(editor.project == nil || editor.tab == .record).id(active)
+                HStack(spacing: 4) { TransportBar(editor: editor, transport: editor.transport) }.disabled(editor.project == nil || editor.tab == .record).explains("playing").id(active)
             }
             ToolbarItem { HStack(spacing: 4) {
-                Button { handle.view?.zoom(1 / 1.6) } label: { Label("Zoom Out", systemImage: "minus.magnifyingglass") }.disabled(!handle.zoomed || editor.tab != .edit)
-                Button { handle.view?.zoom(1.6) } label: { Label("Zoom In", systemImage: "plus.magnifyingglass") }.disabled(editor.tab != .edit)
-                Button { handle.view?.zoomToFit() } label: { Label("Whole Episode", systemImage: "arrow.left.and.right.square") }.disabled(!handle.zoomed || editor.tab != .edit)
+                Button { handle.view?.zoom(1 / 1.6) } label: { Label("Zoom Out", systemImage: "minus.magnifyingglass") }.explains("the-timeline").disabled(!handle.zoomed || editor.tab != .edit)
+                Button { handle.view?.zoom(1.6) } label: { Label("Zoom In", systemImage: "plus.magnifyingglass") }.explains("the-timeline").disabled(editor.tab != .edit)
+                Button { handle.view?.zoomToFit() } label: { Label("Whole Episode", systemImage: "arrow.left.and.right.square") }.explains("the-timeline").disabled(!handle.zoomed || editor.tab != .edit)
                 Button { askTranscribe = true } label: { Label("Transcribe", systemImage: "text.badge.plus") }
-                    .help("Transcribe the pieces that have no time for each word")
+                    .help("Transcribe the pieces that have no time for each word").explains("getting-the-text")
                     .disabled(editor.pending.isEmpty || !editor.transcribing.isEmpty)
-                Button { showPauses = true } label: { Label("Pauses", systemImage: "timer") }.help("Shorten the long pauses").disabled(editor.project == nil)
+                Button { showPauses = true } label: { Label("Pauses", systemImage: "timer") }.help("Shorten the long pauses").explains("pauses").disabled(editor.project == nil)
                     .popover(isPresented: $showPauses, arrowEdge: .bottom) { PausesView(editor: editor) }
-                Button { editor.chooseExport() } label: { Label("Export WAV", systemImage: "square.and.arrow.up") }.help("Export the episode as WAV")
+                Button { editor.openInClaude() } label: { Label("Open in Claude Code", systemImage: "terminal") }.help("Open in Claude Code (⌥⌘C)").explains("claude-code").disabled(editor.project == nil)
+                Button { editor.chooseExport() } label: { Label("Export WAV", systemImage: "square.and.arrow.up") }.help("Export the episode as WAV (⇧⌘S)").explains("exporting")
                     .disabled(editor.project == nil || editor.exporting != nil)
             }.id(active) }
         }
@@ -92,7 +89,8 @@ struct MainView: View {
             Button("OK") {}
         } message: { Text(editor.message ?? "") }
         .sheet(isPresented: Binding(get: { !editor.choices.isEmpty }, set: { if !$0 { editor.choices = [] } })) { ChoiceView(editor: editor) }
-        .textScale(editor.prefs.scale)
+        .textScale(editor.prefs.scale).environment(\.showKeys, editor.prefs.keys)
+        .onAppear { Explainer.shared.start(editor) }
         .task { await Tour.run(editor, handle) }
         .dropDestination(for: URL.self) { urls, _ in
             guard let u = urls.first, u.hasDirectoryPath else { return false }
@@ -105,7 +103,7 @@ extension MainView {
     @ViewBuilder var edit: some View {
         if let p = editor.project {
             VSplitView {
-                Timeline(editor: editor, transport: editor.transport, handle: handle).frame(minHeight: 180, idealHeight: 330)
+                Timeline(editor: editor, transport: editor.transport, handle: handle).explains("the-timeline").frame(minHeight: 180, idealHeight: 330)
                 ScriptView(editor: editor, transport: editor.transport, project: p).frame(minHeight: 160)
                     .overlay(alignment: .bottom) { if editor.tab == .edit { SelectionBar(editor: editor) } }
             }
@@ -194,9 +192,9 @@ struct PieceRow: View {
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: "line.3.horizontal").foregroundStyle(.tertiary).padding(.vertical, 3).contentShape(Rectangle())
-                .help("Drag to move this piece").accessibilityHidden(true)
-                .onDrag { NSItemProvider(object: "ondario:\(piece.id.uuidString)" as NSString) }
-            Toggle("Include piece \(number)", isOn: Binding(get: { piece.included }, set: { _ in editor.toggle(piece.id) })).labelsHidden()
+                .help("Drag to move this piece").explains("adding-and-moving-pieces").accessibilityHidden(true)
+                .onDrag { NSItemProvider(object: "ondalia:\(piece.id.uuidString)" as NSString) }
+            Toggle("Include piece \(number)", isOn: Binding(get: { piece.included }, set: { _ in editor.toggle(piece.id) })).labelsHidden().explains("adding-and-moving-pieces")
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 8) {
                     Menu {
@@ -205,7 +203,7 @@ struct PieceRow: View {
                         Button("New Speaker…") { name = ""; naming = .piece }
                         Button("Rename “\(piece.speaker)” Everywhere…") { name = piece.speaker; naming = .everywhere }
                     } label: { Text(piece.speaker).sized(13, .bold).foregroundStyle(color) }
-                        .menuStyle(.button).buttonStyle(.plain).fixedSize()
+                        .menuStyle(.button).buttonStyle(.plain).fixedSize().explains("speakers")
                     if !piece.kind.isEmpty { Text(piece.kind.capitalized).foregroundStyle(.secondary) }
                     Button { NSWorkspace.shared.activateFileViewerSelecting([piece.url]) } label: { Label(piece.fileName, systemImage: "doc") }
                         .buttonStyle(.plain).foregroundStyle(.secondary).sized(12).lineLimit(1).truncationMode(.middle)
@@ -270,7 +268,7 @@ struct DropBefore: ViewModifier {
                 }
                 guard let t = items.first(where: { $0.canLoadObject(ofClass: NSString.self) }) else { return false }
                 _ = t.loadObject(ofClass: NSString.self) { s, _ in
-                    guard let s = s as? String, s.hasPrefix("ondario:"), let moved = UUID(uuidString: String(s.dropFirst(8))) else { return }
+                    guard let s = s as? String, s.hasPrefix("ondalia:"), let moved = UUID(uuidString: String(s.dropFirst(8))) else { return }
                     Task { @MainActor in editor.move(moved, before: id) }
                 }
                 return true
@@ -285,12 +283,12 @@ struct SelectionBar: View {
         if let s = editor.selection, let p = editor.piece(s.piece) {
             HStack(spacing: 10) {
                 Text(label(s, p)).monospacedDigit().foregroundStyle(.secondary)
-                if editor.canDelete { Button(s.pause == nil ? "Delete" : String(format: "Shorten to %.1f s", editor.pauseTarget)) { editor.deleteSelection() } }
+                if editor.canDelete { Button { editor.deleteSelection() } label: { HStack { Text(s.pause == nil ? "Delete" : String(format: "Shorten to %.1f s", editor.pauseTarget)); Key("⌫") } }.explains(s.pause == nil ? "deleting-words" : "pauses") }
                 if editor.canRestore {
-                    Button("Restore") { editor.restoreSelection() }
+                    Button { editor.restoreSelection() } label: { HStack { Text("Restore"); Key("⌘R") } }.explains("deleting-words")
                     Divider().frame(height: 16)
-                    Button("Hear Original") { editor.hear(original: true) }.help("The recording as it was, a second and a half around the cut")
-                    Button("Hear Edited") { editor.hear(original: false) }.help("The same place in the episode")
+                    Button { editor.hear(original: true) } label: { HStack { Text("Hear Original"); Key("⇧⌘J") } }.explains("hearing-a-cut").help("The recording as it was, a second and a half around the cut")
+                    Button { editor.hear(original: false) } label: { HStack { Text("Hear Edited"); Key("⌘J") } }.explains("hearing-a-cut").help("The same place in the episode")
                 } else if s.pause == nil { Button("Keep Only These Words") { editor.keepOnlySelection() }.help("Leave the rest of this recording out") }
             }
             .padding(.horizontal, 14).padding(.vertical, 8).background(Color(nsColor: .windowBackgroundColor), in: Capsule())
